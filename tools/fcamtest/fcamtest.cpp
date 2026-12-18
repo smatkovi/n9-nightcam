@@ -8,6 +8,8 @@
 #include "fcam/FCamN9.h"
 
 #include <cstdio>
+#include <csignal>
+#include <unistd.h>
 #include <cstdlib>
 #include <string>
 
@@ -29,6 +31,13 @@ CHECK(frame_hist, OFF(FCam::_Frame, histogram) == 88);
 CHECK(frame_sharp, OFF(FCam::_Frame, sharpness) == 124);
 CHECK(frame_tags, OFF(FCam::_Frame, tags_) == 148);
 CHECK(sensor_size, sizeof(FCam::N9::Sensor) == 72);
+
+static const char *stage = "start";
+static void onAlarm(int)
+{
+    fprintf(stderr, "TIMEOUT while: %s\n", stage);
+    _exit(2);
+}
 
 static void drainEvents()
 {
@@ -57,6 +66,7 @@ int main(int argc, char **argv)
     FCam::Sensor *s = sensor;   // call through the base class: always via the vtable
     FCam::Lens *lens = n9lens;
     s->attach(n9lens);
+    signal(SIGALRM, onAlarm);
 
     fprintf(stderr, "sensor: exposure %d..%d us, frame time %d..%d us, gain %.2f..%.2f\n",
             s->minExposure(), s->maxExposure(), s->minFrameTime(), s->maxFrameTime(),
@@ -66,6 +76,15 @@ int main(int argc, char **argv)
     fprintf(stderr, "lens: focus %.2f (far) .. %.2f (near) diopters, now %.2f\n",
             lens->farFocus(), lens->nearFocus(), lens->getFocus());
     drainEvents();
+
+    stage = "initialize";
+    alarm(15);
+    int rc = s->initialize(0);
+    alarm(0);
+    fprintf(stderr, "initialize -> %d\n", rc);
+    drainEvents();
+    if (rc != 0)
+        return 1;
 
     // Viewfinder-sized stream with FCam's own auto exposure / white balance.
     FCam::Shot vf;
@@ -80,10 +99,14 @@ int main(int argc, char **argv)
     vf.sharpness.size = FCam::Size(16, 12);
     lens->setFocus(lens->farFocus());
 
+    stage = "first viewfinder frame";
+    alarm(15);
     s->stream(vf);
     FCam::Frame f;
     for (int i = 0; i < 40; i++) {
         f = s->getFrame();
+        alarm(15);
+        stage = "viewfinder frames";
         if (!f.valid()) {
             fprintf(stderr, "frame %d invalid\n", i);
             drainEvents();
@@ -98,6 +121,7 @@ int main(int argc, char **argv)
             report(what, f);
         }
     }
+    stage = "stopping the stream";
     s->stopStreaming();
     while (s->framesPending()) s->getFrame();
     drainEvents();
@@ -113,8 +137,11 @@ int main(int argc, char **argv)
     }
     if (fixedGain > 0.0f)
         full.gain = fixedGain;
+    stage = "full-resolution frame";
+    alarm(20);
     s->capture(full);
     f = s->getFrame();
+    alarm(0);
     if (!f.valid()) {
         fprintf(stderr, "full frame invalid\n");
         drainEvents();
@@ -130,6 +157,8 @@ int main(int argc, char **argv)
         if (!t) break;
         fclose(t);
     }
+    stage = "saving";
+    alarm(60);
     FCam::saveDNG(f, std::string(base) + ".dng");
     FCam::saveJPEG(f, std::string(base) + ".jpg", 92);
     fprintf(stderr, "saved %s.jpg and .dng\n", base);

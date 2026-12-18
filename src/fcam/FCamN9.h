@@ -323,7 +323,7 @@ public:
     virtual bool streaming() = 0;
     virtual void stopStreaming() = 0;
     virtual void start() = 0;
-    virtual void initialize(int) = 0;
+    virtual int initialize(int timeout) = 0;   // power up, start threads; 0 ok, -1 error
     virtual void stop() = 0;
     virtual int framesPending() const = 0;
     virtual int shotsPending() const = 0;
@@ -408,7 +408,7 @@ public:
     bool streaming();
     void stopStreaming();
     void start();
-    void initialize(int);
+    int initialize(int timeout);
     void stop();
     int framesPending() const;
     int shotsPending() const;
