@@ -2,6 +2,7 @@
 #include "Bildarbeit.h"
 
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -92,6 +93,12 @@ Kamera::Kamera(QDeclarativeItem *parent)
 
     connect(m_kamera, SIGNAL(statusChanged(QCamera::Status)),
             this, SLOT(kameraStatus(QCamera::Status)));
+    connect(m_kamera, SIGNAL(stateChanged(QCamera::State)),
+            this, SLOT(kameraZustand(QCamera::State)));
+    connect(m_kamera, SIGNAL(error(QCamera::Error)), this, SLOT(kameraFehler(QCamera::Error)));
+    connect(m_sucher, SIGNAL(nativeSizeChanged(QSizeF)), this, SLOT(sucherGroesse(QSizeF)));
+    qWarning("nachtkamera: Kamera verfuegbar=%d, Fehler=%d", int(m_kamera->isAvailable()),
+             int(m_kamera->availabilityError()));
     connect(m_kamera, SIGNAL(lockStatusChanged(QCamera::LockStatus,QCamera::LockChangeReason)),
             this, SLOT(sperreGeaendert(QCamera::LockStatus,QCamera::LockChangeReason)));
     connect(m_aufnahme, SIGNAL(readyForCaptureChanged(bool)), this, SLOT(bereitGeaendert(bool)));
@@ -203,6 +210,7 @@ void Kamera::setAktiv(bool a)
     if (a == m_aktiv)
         return;
     m_aktiv = a;
+    qWarning("nachtkamera: aktiv=%d", int(a));
     // The camera is a shared resource on Harmattan: release it while in the
     // background so the stock camera (or a call) can have it.
     if (a) {
@@ -292,8 +300,26 @@ void Kamera::aufloesungWaehlen()
     m_aufloesungGesetzt = true;
 }
 
+void Kamera::kameraFehler(QCamera::Error e)
+{
+    qWarning("nachtkamera: Kamerafehler %d: %s", int(e), qPrintable(m_kamera->errorString()));
+    setMeldung(QString::fromUtf8("Kamerafehler: ") + m_kamera->errorString());
+}
+
+void Kamera::kameraZustand(QCamera::State z)
+{
+    qWarning("nachtkamera: Zustand %d", int(z));
+}
+
+void Kamera::sucherGroesse(const QSizeF &g)
+{
+    qWarning("nachtkamera: Sucherbild %dx%d, Element %dx%d", int(g.width()), int(g.height()),
+             int(m_sucher->size().width()), int(m_sucher->size().height()));
+}
+
 void Kamera::kameraStatus(QCamera::Status s)
 {
+    qWarning("nachtkamera: Status %d", int(s));
     if (s == QCamera::LoadedStatus || s == QCamera::ActiveStatus) {
         aufloesungWaehlen();
         einstellungenAnwenden();

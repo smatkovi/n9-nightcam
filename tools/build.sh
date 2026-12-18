@@ -13,7 +13,7 @@ QTINC=$SYSROOT/usr/include/qt4
 INC="-I$QTINC -I$QTINC/QtMobility -I$QTINC/QtMultimediaKit -Isrc"
 for m in QtCore QtGui QtDeclarative QtOpenGL; do INC="$INC -I$QTINC/$m"; done
 CXXFLAGS="--sysroot=$SYSROOT -O2 -Wall -DQT_NO_DEBUG -DQ_WS_MAEMO_6 $INC"
-LIBS="-lQtMultimediaKit -lQtDeclarative -lQtOpenGL -lQtGui -lQtCore -lpthread"
+LIBS="-lQtMultimediaKit -lQtDeclarative -lQtOpenGL -lQtMeeGoGraphicsSystemHelper -lQtGui -lQtCore -lpthread"
 
 OBJ=build/obj
 mkdir -p "$OBJ"

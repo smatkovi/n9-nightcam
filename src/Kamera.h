@@ -92,6 +92,9 @@ protected:
     void geometryChanged(const QRectF &neu, const QRectF &alt);
 
 private slots:
+    void kameraFehler(QCamera::Error e);
+    void kameraZustand(QCamera::State z);
+    void sucherGroesse(const QSizeF &g);
     void kameraStatus(QCamera::Status s);
     void bereitGeaendert(bool);
     void gespeichert(int id, const QString &datei);

@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QUrl>
 #include <QGLWidget>
+#include <QtMeeGoGraphicsSystemHelper/QMeeGoGraphicsSystemHelper>
 #include <qdeclarative.h>
 
 #include "Kamera.h"
@@ -25,6 +26,11 @@ int main(int argc, char *argv[])
     // /opt/nachtkamera/bin/nachtkamera -> /opt/nachtkamera
     const QString wurzel = QDir(QFileInfo(QCoreApplication::applicationFilePath())
                                 .absolutePath() + QLatin1String("/..")).absolutePath();
+
+    // Stay on the GL graphics system in the background as well: switching to
+    // raster destroys the GL context the viewfinder renderer still uses, and
+    // the app crashed right after "Meego graphics system destroyed".
+    QMeeGoGraphicsSystemHelper::setSwitchPolicy(QMeeGoGraphicsSystemHelper::NoSwitch);
 
     QDeclarativeView view;
     // The N9 viewfinder (QGstreamerGLTextureRenderer) draws the camera frames

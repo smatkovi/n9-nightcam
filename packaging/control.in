@@ -3,7 +3,7 @@ Version: @VERSION@
 Section: user/multimedia
 Priority: optional
 Architecture: armel
-Depends: libqt4-declarative, libqt4-gui, libqt4-opengl, libqtm-multimedia, qt-components
+Depends: libqt4-declarative, libqt4-gui, libqt4-opengl, libqt4-meegographicssystemhelper, libqtm-multimedia, qt-components
 Maintainer: Sebastian Matkovich <sebastian.matkovich@gmail.com>
 Description: Camera with sport and night modes for the N9
  Sport for moving scenes (e.g. out of a train window), Sport Night with a
