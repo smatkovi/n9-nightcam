@@ -43,7 +43,10 @@ int main(int argc, char *argv[])
     // The viewfinder is a video overlay: without this Qt repaints the whole
     // scene behind it on every frame.
     view.setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
-    view.setSource(QUrl::fromLocalFile(wurzel + QLatin1String("/qml/main.qml")));
+    // --test: Nokia's own QML Camera element instead of our UI (diagnosis)
+    const bool test = app.arguments().contains(QLatin1String("--test"));
+    view.setSource(QUrl::fromLocalFile(wurzel + QLatin1String(test ? "/qml/test-kamera.qml"
+                                                                   : "/qml/main.qml")));
     view.showFullScreen();
     const int r = app.exec();
     // Stop the camera while the GL viewport still exists: the video renderer

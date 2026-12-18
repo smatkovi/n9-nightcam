@@ -506,6 +506,7 @@ void Kamera::aufnahmeFehler(int, QCameraImageCapture::Error, const QString &text
 
 void Kamera::belichtungLesen()
 {
+    qWarning("nachtkamera: (Abfrage) Zustand %d Status %d", int(m_kamera->state()), int(m_kamera->status()));
     QCameraExposure *b = m_kamera->exposure();
     if (!b || m_kamera->status() != QCamera::ActiveStatus)
         return;
