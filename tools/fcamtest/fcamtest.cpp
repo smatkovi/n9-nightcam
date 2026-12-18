@@ -33,9 +33,11 @@ CHECK(frame_tags, OFF(FCam::_Frame, tags_) == 148);
 CHECK(sensor_size, sizeof(FCam::N9::Sensor) == 72);
 
 static const char *stage = "start";
+static void drainEvents();
 static void onAlarm(int)
 {
     fprintf(stderr, "TIMEOUT while: %s\n", stage);
+    drainEvents();
     _exit(2);
 }
 
