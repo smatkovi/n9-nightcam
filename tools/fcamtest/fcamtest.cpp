@@ -152,7 +152,7 @@ int main(int argc, char **argv)
     s->attach(n9lens);
     signal(SIGALRM, onAlarm);
     gSensor = s;
-    fprintf(stderr, "fcamtest 3 (statistics %s)\n", stats ? "on" : "off");
+    fprintf(stderr, "fcamtest 4 (statistics %s)\n", stats ? "on" : "off");
     {
         struct rlimit rl;
         getrlimit(RLIMIT_RTPRIO, &rl);
@@ -236,8 +236,15 @@ int main(int argc, char **argv)
     stage = "full-resolution frame";
     alarm(20);
     s->capture(full);
-    f = s->getFrame();
-    gFrames++;
+    // Viewfinder shots already queued in the pipeline still come out first.
+    for (int skipped = 0;; skipped++) {
+        f = s->getFrame();
+        gFrames++;
+        if (!f.valid() || (f.image().type() == FCam::RAW && f.image().width() == (unsigned)mx.width))
+            break;
+        fprintf(stderr, "skipping leftover %ux%u frame\n", f.image().width(), f.image().height());
+        if (skipped > 10) break;
+    }
     alarm(0);
     if (!f.valid()) {
         fprintf(stderr, "full frame invalid\n");
