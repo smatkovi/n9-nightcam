@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stop a running old version so the next start uses the new one.
+killall nachtkamera >/dev/null 2>&1 || true
+exit 0

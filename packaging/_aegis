@@ -1,0 +1,9 @@
+<aegis>
+  <request>
+    <credential name="GRP::video" />
+    <credential name="GRP::pulse-access" />
+    <credential name="TrackerReadAccess" />
+    <credential name="TrackerWriteAccess" />
+    <for path="/opt/nachtkamera/bin/nachtkamera" />
+  </request>
+</aegis>

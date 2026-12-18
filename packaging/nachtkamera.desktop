@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nachtkamera
+Comment=Kamera mit Sport- und Nachtmodus
+Exec=/opt/nachtkamera/bin/nachtkamera
+Icon=/usr/share/icons/hicolor/80x80/apps/nachtkamera.png
+X-Window-Icon=
+X-HildonDesk-ShowInToolbar=true
+X-Osso-Type=application/x-executable

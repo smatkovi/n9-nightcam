@@ -1,0 +1,14 @@
+Package: nachtkamera
+Version: @VERSION@
+Section: user/multimedia
+Priority: optional
+Architecture: armel
+Depends: libqt4-declarative, libqt4-gui, libqtm-multimedia, qt-components
+Maintainer: Sebastian Matkovich <sebastian.matkovich@gmail.com>
+Description: Camera with sport and night modes for the N9
+ Sport for moving scenes (e.g. out of a train window), Sport Night with a
+ short fixed exposure that is brightened and denoised afterwards, and Night,
+ which stacks several frames of a still scene into one low-noise picture.
+Maemo-Display-Name: Nachtkamera
+XB-Maemo-Icon-26:
+@ICON@

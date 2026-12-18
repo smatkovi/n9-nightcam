@@ -1,0 +1,445 @@
+#include "Bildarbeit.h"
+
+#include <QImageReader>
+#include <cmath>
+#include <cstdlib>
+#include <vector>
+
+namespace Bildarbeit {
+
+namespace {
+
+inline int klemmen(int v, int lo, int hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// Brightness (0..255) of an RGB32 image, averaged over faktor x faktor
+// blocks. Small images like this are all the alignment needs.
+struct Luma {
+    int w, h;
+    std::vector<unsigned char> p;
+    unsigned char at(int x, int y) const { return p[y * w + x]; }
+};
+
+Luma lumaVerkleinert(const QImage &bild, int faktor)
+{
+    Luma l;
+    l.w = bild.width() / faktor;
+    l.h = bild.height() / faktor;
+    l.p.assign(l.w * l.h, 0);
+    std::vector<int> zeile(l.w);
+    const int n = faktor * faktor;
+    for (int by = 0; by < l.h; ++by) {
+        for (int i = 0; i < l.w; ++i)
+            zeile[i] = 0;
+        for (int yy = 0; yy < faktor; ++yy) {
+            const QRgb *s = reinterpret_cast<const QRgb *>(bild.constScanLine(by * faktor + yy));
+            for (int bx = 0; bx < l.w; ++bx) {
+                int summe = 0;
+                const QRgb *q = s + bx * faktor;
+                for (int xx = 0; xx < faktor; ++xx) {
+                    const QRgb c = q[xx];
+                    summe += (77 * qRed(c) + 150 * qGreen(c) + 29 * qBlue(c)) >> 8;
+                }
+                zeile[bx] += summe;
+            }
+        }
+        for (int bx = 0; bx < l.w; ++bx)
+            l.p[by * l.w + bx] = (unsigned char) (zeile[bx] / n);
+    }
+    return l;
+}
+
+// Mean absolute difference between ref(x, y) and bild(x + dx, y + dy) over
+// the inner part of the overlap, sampled every schritt pixels. Returns a huge
+// value when the overlap is too small to mean anything.
+double abweichung(const Luma &ref, const Luma &bild, int dx, int dy, int rand, int schritt)
+{
+    const int x0 = qMax(rand, rand - dx), x1 = qMin(ref.w - rand, ref.w - rand - dx);
+    const int y0 = qMax(rand, rand - dy), y1 = qMin(ref.h - rand, ref.h - rand - dy);
+    if (x1 - x0 < ref.w / 3 || y1 - y0 < ref.h / 3)
+        return 1e18;
+    long long summe = 0;
+    long long anzahl = 0;
+    for (int y = y0; y < y1; y += schritt) {
+        const unsigned char *a = &ref.p[y * ref.w];
+        const unsigned char *b = &bild.p[(y + dy) * bild.w + dx];
+        for (int x = x0; x < x1; x += schritt) {
+            summe += std::abs(int(a[x]) - int(b[x]));
+            ++anzahl;
+        }
+    }
+    return anzahl ? double(summe) / anzahl : 1e18;
+}
+
+void besteVerschiebung(const Luma &ref, const Luma &bild, int mx, int my, int radius,
+                       int rand, int schritt, int *bx, int *by, double *bester)
+{
+    *bester = 1e18;
+    *bx = mx;
+    *by = my;
+    for (int dy = my - radius; dy <= my + radius; ++dy)
+        for (int dx = mx - radius; dx <= mx + radius; ++dx) {
+            const double a = abweichung(ref, bild, dx, dy, rand, schritt);
+            if (a < *bester) {
+                *bester = a;
+                *bx = dx;
+                *by = dy;
+            }
+        }
+}
+
+QImage laden(const QString &datei)
+{
+    QImageReader leser(datei);
+    QImage bild = leser.read();
+    if (bild.isNull())
+        return bild;
+    if (bild.format() != QImage::Format_RGB32)
+        bild = bild.convertToFormat(QImage::Format_RGB32);
+    return bild;
+}
+
+}  // namespace
+
+// Float colour planes: averaging and stretching dark pictures needs more
+// than 8 bits, or the colour falls apart into blotches after a 10x gain.
+struct Ebenen {
+    int w, h;
+    std::vector<float> r, g, b;
+    void anlegen(int breite, int hoehe)
+    {
+        w = breite;
+        h = hoehe;
+        r.assign(w * h, 0.f);
+        g.assign(w * h, 0.f);
+        b.assign(w * h, 0.f);
+    }
+};
+
+namespace {
+
+// Two passes of a box blur ~ a gaussian, in place.
+void kastenWeichF(std::vector<float> &e, int w, int h, int r)
+{
+    if (r <= 0)
+        return;
+    std::vector<float> t(e.size());
+    const float fenster = 2.f * r + 1.f;
+    for (int durchgang = 0; durchgang < 2; ++durchgang) {
+        for (int y = 0; y < h; ++y) {
+            const float *s = &e[y * w];
+            float *d = &t[y * w];
+            float summe = 0;
+            for (int i = -r; i <= r; ++i)
+                summe += s[klemmen(i, 0, w - 1)];
+            for (int x = 0; x < w; ++x) {
+                d[x] = summe / fenster;
+                summe += s[klemmen(x + r + 1, 0, w - 1)] - s[klemmen(x - r, 0, w - 1)];
+            }
+        }
+        std::vector<float> summe(w, 0.f);
+        for (int i = -r; i <= r; ++i) {
+            const float *s = &t[klemmen(i, 0, h - 1) * w];
+            for (int x = 0; x < w; ++x)
+                summe[x] += s[x];
+        }
+        for (int y = 0; y < h; ++y) {
+            float *d = &e[y * w];
+            const float *plus = &t[klemmen(y + r + 1, 0, h - 1) * w];
+            const float *minus = &t[klemmen(y - r, 0, h - 1) * w];
+            for (int x = 0; x < w; ++x) {
+                d[x] = summe[x] / fenster;
+                summe[x] += plus[x] - minus[x];
+            }
+        }
+    }
+}
+
+inline float lumaVon(float r, float g, float b)
+{
+    return 0.299f * r + 0.587f * g + 0.114f * b;
+}
+
+// Blur the colour (difference to brightness) with radius rFarbe and the
+// brightness itself with rLuma; rLuma 0 keeps the detail.
+void glaetten(Ebenen &e, int rFarbe, int rLuma)
+{
+    // Only the two colour-difference planes are extra; brightness is
+    // recomputed from r/g/b on the fly (a full 8 MP picture is 28 MB per
+    // float plane, the N9 has no memory to spare).
+    const int n = e.w * e.h;
+    std::vector<float> u(n), v(n);
+    for (int i = 0; i < n; ++i) {
+        const float y = lumaVon(e.r[i], e.g[i], e.b[i]);
+        u[i] = e.b[i] - y;
+        v[i] = e.r[i] - y;
+    }
+    kastenWeichF(u, e.w, e.h, rFarbe);
+    kastenWeichF(v, e.w, e.h, rFarbe);
+    std::vector<float> yw;
+    if (rLuma > 0) {
+        yw.resize(n);
+        for (int i = 0; i < n; ++i)
+            yw[i] = lumaVon(e.r[i], e.g[i], e.b[i]);
+        kastenWeichF(yw, e.w, e.h, rLuma);
+    }
+    for (int i = 0; i < n; ++i) {
+        const float y = rLuma > 0 ? yw[i] : lumaVon(e.r[i], e.g[i], e.b[i]);
+        e.r[i] = y + v[i];
+        e.b[i] = y + u[i];
+        e.g[i] = (y - 0.299f * e.r[i] - 0.114f * e.b[i]) / 0.587f;
+    }
+}
+
+// Per channel black point 0.3 % and white point 99.7 % (takes out the blue
+// cast of twilight too), then a gamma that brings the mean to ziel (0..1),
+// then colour scaled by saettigung. Values in are 0..255 floats.
+QImage tonwerteEbenen(const Ebenen &e, double ziel, double saettigung)
+{
+    const int BINS = 2048;
+    const int n = e.w * e.h;
+    const std::vector<float> *k[3] = { &e.r, &e.g, &e.b };
+    float schwarz[3], weiss[3];
+    for (int c = 0; c < 3; ++c) {
+        std::vector<int> hist(BINS, 0);
+        const std::vector<float> &p = *k[c];
+        int gezaehlt = 0;
+        for (int i = 0; i < n; i += 3) {
+            ++hist[klemmen(int(p[i] * (BINS / 256.f)), 0, BINS - 1)];
+            ++gezaehlt;
+        }
+        int lauf = 0, lo = 0, hi = BINS - 1;
+        bool loGefunden = false;
+        for (int i = 0; i < BINS; ++i) {
+            lauf += hist[i];
+            if (!loGefunden && lauf > gezaehlt * 0.003) {
+                lo = i;
+                loGefunden = true;
+            }
+            if (lauf >= gezaehlt * 0.997) {
+                hi = i;
+                break;
+            }
+        }
+        schwarz[c] = lo * (256.f / BINS);
+        weiss[c] = (hi + 1) * (256.f / BINS);
+        if (weiss[c] - schwarz[c] < 2.f)
+            weiss[c] = schwarz[c] + 2.f;
+    }
+    // Mean of the stretched picture decides the gamma.
+    double summe = 0;
+    int zahl = 0;
+    for (int i = 0; i < n; i += 7) {
+        for (int c = 0; c < 3; ++c) {
+            float t = ((*k[c])[i] - schwarz[c]) / (weiss[c] - schwarz[c]);
+            summe += t < 0 ? 0 : (t > 1 ? 1 : t);
+        }
+        zahl += 3;
+    }
+    const double mittel = zahl ? summe / zahl : 0.5;
+    double gamma = 1.0;
+    if (mittel > 0.001 && mittel < 0.999)
+        gamma = std::log(ziel) / std::log(mittel);
+    gamma = gamma < 0.3 ? 0.3 : (gamma > 1.2 ? 1.2 : gamma);
+    // gamma through a table over the stretched 0..1 range
+    const int T = 4096;
+    std::vector<float> kurve(T + 1);
+    for (int i = 0; i <= T; ++i)
+        kurve[i] = float(255.0 * std::pow(double(i) / T, gamma));
+
+    QImage aus(e.w, e.h, QImage::Format_RGB32);
+    const float s = float(saettigung);
+    for (int y = 0; y < e.h; ++y) {
+        QRgb *d = reinterpret_cast<QRgb *>(aus.scanLine(y));
+        for (int x = 0; x < e.w; ++x) {
+            const int i = y * e.w + x;
+            float w3[3];
+            for (int c = 0; c < 3; ++c) {
+                float t = ((*k[c])[i] - schwarz[c]) / (weiss[c] - schwarz[c]);
+                t = t < 0 ? 0 : (t > 1 ? 1 : t);
+                w3[c] = kurve[int(t * T)];
+            }
+            const float l = lumaVon(w3[0], w3[1], w3[2]);
+            d[x] = qRgb(klemmen(int(l + (w3[0] - l) * s + 0.5f), 0, 255),
+                        klemmen(int(l + (w3[1] - l) * s + 0.5f), 0, 255),
+                        klemmen(int(l + (w3[2] - l) * s + 0.5f), 0, 255));
+        }
+    }
+    return aus;
+}
+
+// Average f x f blocks into float planes.
+void verkleinern(const QImage &bild, int f, Ebenen &e)
+{
+    e.anlegen(bild.width() / f, bild.height() / f);
+    const float n = float(f * f);
+    for (int y = 0; y < e.h * f; ++y) {
+        const QRgb *s = reinterpret_cast<const QRgb *>(bild.constScanLine(y));
+        const int o = (y / f) * e.w;
+        for (int x = 0; x < e.w * f; ++x) {
+            const QRgb c = s[x];
+            const int i = o + x / f;
+            e.r[i] += qRed(c) / n;
+            e.g[i] += qGreen(c) / n;
+            e.b[i] += qBlue(c) / n;
+        }
+    }
+}
+
+// Brightness below which 99.7 % of the picture lies, 0..255.
+int hellPunkt(const QImage &bild)
+{
+    std::vector<int> hist(256, 0);
+    int n = 0;
+    for (int y = 0; y < bild.height(); y += 4) {
+        const QRgb *s = reinterpret_cast<const QRgb *>(bild.constScanLine(y));
+        for (int x = 0; x < bild.width(); x += 4) {
+            ++hist[(77 * qRed(s[x]) + 150 * qGreen(s[x]) + 29 * qBlue(s[x])) >> 8];
+            ++n;
+        }
+    }
+    int lauf = 0;
+    for (int i = 0; i < 256; ++i) {
+        lauf += hist[i];
+        if (lauf >= n * 0.997)
+            return i;
+    }
+    return 255;
+}
+
+}  // namespace
+
+QImage aufhellen(const QImage &eingang)
+{
+    const QImage bild = eingang.format() == QImage::Format_RGB32
+        ? eingang : eingang.convertToFormat(QImage::Format_RGB32);
+    // The darker the frame, the more pixels get averaged into one: a nearly
+    // black frame (like 1/15 s at dawn) needs 4x4, a dim one 2x2. The result
+    // is always shown at half the camera size.
+    const int hell = hellPunkt(bild);
+    const int f = hell < 40 ? 4 : (hell < 90 ? 3 : 2);
+    Ebenen e;
+    verkleinern(bild, f, e);
+    glaetten(e, 20 / f + 2, f >= 4 ? 1 : 0);
+    QImage aus = tonwerteEbenen(e, 0.40, 0.6);
+    const QSize ziel(bild.width() / 2, bild.height() / 2);
+    if (aus.size() != ziel)
+        aus = aus.scaled(ziel, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return aus;
+}
+
+namespace {
+
+// Brightness of a picture at 1/16, 1/4, 1/2 and full size.
+struct Pyramide {
+    Luma l16, l4, l2, l1;
+    explicit Pyramide(const QImage &bild)
+        : l16(lumaVerkleinert(bild, 16)), l4(lumaVerkleinert(bild, 4)),
+          l2(lumaVerkleinert(bild, 2)), l1(lumaVerkleinert(bild, 1)) {}
+};
+
+bool verschiebung(const Pyramide &ref, const Pyramide &bild, int *dx, int *dy)
+{
+    // Coarse search on 1/16 size (+-12 there = +-192 px), then refine on
+    // 1/4, 1/2 and full size around the previous answer.
+    int x = 0, y = 0;
+    double grob, fein;
+    besteVerschiebung(ref.l16, bild.l16, 0, 0, 12, 2, 1, &x, &y, &grob);
+    const double ohne = abweichung(ref.l16, bild.l16, 0, 0, 2, 1);
+    besteVerschiebung(ref.l4, bild.l4, 4 * x, 4 * y, 4, 16, 2, &x, &y, &fein);
+    besteVerschiebung(ref.l2, bild.l2, 2 * x, 2 * y, 2, 32, 3, &x, &y, &fein);
+    besteVerschiebung(ref.l1, bild.l1, 2 * x, 2 * y, 2, 64, 5, &x, &y, &fein);
+    *dx = x;
+    *dy = y;
+    // A match no better than "not moved at all" on a frame that clearly
+    // differs means the scene changed (someone walked through): skip it.
+    if (grob > 1e17)
+        return false;
+    if (grob > 12.0 && grob > 0.9 * ohne)
+        return false;
+    return true;
+}
+
+}  // namespace
+
+bool verschiebungFinden(const QImage &referenz, const QImage &bild, int *dx, int *dy)
+{
+    if (referenz.size() != bild.size())
+        return false;
+    return verschiebung(Pyramide(referenz), Pyramide(bild), dx, dy);
+}
+
+QImage stapeln(const QStringList &dateien, Ergebnis *ergebnis)
+{
+    Ergebnis dummy;
+    Ergebnis *e = ergebnis ? ergebnis : &dummy;
+    e->ok = false;
+    e->bilderGenutzt = 0;
+    if (dateien.isEmpty()) {
+        e->fehler = QString::fromUtf8("Keine Bilder aufgenommen.");
+        return QImage();
+    }
+    int w = 0, h = 0;
+    std::vector<unsigned short> sr, sg, sb;
+    std::vector<unsigned char> anzahl;
+    {
+        const QImage referenz = laden(dateien.first());
+        if (referenz.isNull()) {
+            e->fehler = QString::fromUtf8("Erstes Bild lässt sich nicht lesen.");
+            return QImage();
+        }
+        w = referenz.width();
+        h = referenz.height();
+        // 16 bit sums: up to 257 frames of 255 fit, we take a handful.
+        sr.assign(w * h, 0);
+        sg.assign(w * h, 0);
+        sb.assign(w * h, 0);
+        anzahl.assign(w * h, 0);
+        const Pyramide refPyramide(referenz);
+        for (int i = 0; i < dateien.size(); ++i) {
+            const QImage bild = i == 0 ? referenz : laden(dateien.at(i));
+            if (bild.isNull() || bild.size() != referenz.size())
+                continue;
+            int dx = 0, dy = 0;
+            if (i > 0 && !verschiebung(refPyramide, Pyramide(bild), &dx, &dy))
+                continue;
+            for (int y = 0; y < h; ++y) {
+                const int qy = y + dy;
+                if (qy < 0 || qy >= h)
+                    continue;
+                const QRgb *s = reinterpret_cast<const QRgb *>(bild.constScanLine(qy));
+                const int x0 = qMax(0, -dx), x1 = qMin(w, w - dx);
+                const int o = y * w;
+                for (int x = x0; x < x1; ++x) {
+                    const QRgb c = s[x + dx];
+                    sr[o + x] += qRed(c);
+                    sg[o + x] += qGreen(c);
+                    sb[o + x] += qBlue(c);
+                    ++anzahl[o + x];
+                }
+            }
+            ++e->bilderGenutzt;
+        }
+    }
+
+    Ebenen ebenen;
+    ebenen.anlegen(w, h);
+    for (int i = 0; i < w * h; ++i) {
+        const float n = anzahl[i] ? float(anzahl[i]) : 1.f;
+        ebenen.r[i] = sr[i] / n;
+        ebenen.g[i] = sg[i] / n;
+        ebenen.b[i] = sb[i] / n;
+    }
+    std::vector<unsigned short>().swap(sr);
+    std::vector<unsigned short>().swap(sg);
+    std::vector<unsigned short>().swap(sb);
+    std::vector<unsigned char>().swap(anzahl);
+    glaetten(ebenen, 6, 0);
+    QImage aus = tonwerteEbenen(ebenen, 0.36, 0.85);
+    e->ok = true;
+    return aus;
+}
+
+}
