@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QUrl>
+#include <QGLWidget>
 #include <qdeclarative.h>
 
 #include "Kamera.h"
@@ -26,11 +27,21 @@ int main(int argc, char *argv[])
                                 .absolutePath() + QLatin1String("/..")).absolutePath();
 
     QDeclarativeView view;
+    // The N9 viewfinder (QGstreamerGLTextureRenderer) draws the camera frames
+    // as EGL image textures and needs a current QGLContext while the video
+    // item paints. The MeeGo graphics system alone gives none, so the
+    // viewfinder stayed black and switching to the background crashed. Nokia's
+    // declarative-camera example sets a QGLWidget viewport for the same reason.
+    view.setViewport(new QGLWidget);
     view.setResizeMode(QDeclarativeView::SizeRootObjectToView);
     // The viewfinder is a video overlay: without this Qt repaints the whole
     // scene behind it on every frame.
     view.setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
     view.setSource(QUrl::fromLocalFile(wurzel + QLatin1String("/qml/main.qml")));
     view.showFullScreen();
-    return app.exec();
+    const int r = app.exec();
+    // Stop the camera while the GL viewport still exists: the video renderer
+    // holds textures of its context.
+    delete view.rootObject();
+    return r;
 }

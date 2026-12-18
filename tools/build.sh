@@ -11,9 +11,9 @@ SYSROOT=${SYSROOT:-$MADDE/sysroots/harmattan_sysroot_10.2011.34-1_slim}
 MOC=${MOC:-$HOME/QtSDK/Simulator/Qt/gcc/bin/moc}
 QTINC=$SYSROOT/usr/include/qt4
 INC="-I$QTINC -I$QTINC/QtMobility -I$QTINC/QtMultimediaKit -Isrc"
-for m in QtCore QtGui QtDeclarative; do INC="$INC -I$QTINC/$m"; done
+for m in QtCore QtGui QtDeclarative QtOpenGL; do INC="$INC -I$QTINC/$m"; done
 CXXFLAGS="--sysroot=$SYSROOT -O2 -Wall -DQT_NO_DEBUG -DQ_WS_MAEMO_6 $INC"
-LIBS="-lQtMultimediaKit -lQtDeclarative -lQtGui -lQtCore -lpthread"
+LIBS="-lQtMultimediaKit -lQtDeclarative -lQtOpenGL -lQtGui -lQtCore -lpthread"
 
 OBJ=build/obj
 mkdir -p "$OBJ"
