@@ -68,10 +68,18 @@ static void realtimeThreads()
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
         char path[64], comm[32] = "";
-        snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
+        // Kernel 2.6.32 has no /proc/.../comm; the name is in stat as "(name)".
+        snprintf(path, sizeof path, "/proc/self/task/%s/stat", e->d_name);
         FILE *f = fopen(path, "r");
         if (!f) continue;
-        if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
+        char line[256] = "";
+        if (fgets(line, sizeof line, f)) {
+            char *a = strchr(line, '('), *b = strrchr(line, ')');
+            if (a && b && b > a && b - a - 1 < (int)sizeof comm) {
+                memcpy(comm, a + 1, b - a - 1);
+                comm[b - a - 1] = 0;
+            }
+        }
         fclose(f);
         int tid = atoi(e->d_name);
         int pol = sched_getscheduler(tid);
