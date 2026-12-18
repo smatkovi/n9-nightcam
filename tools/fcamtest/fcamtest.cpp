@@ -2,6 +2,9 @@
 //
 //   fcamtest                 auto exposure, then one full-resolution shot
 //   fcamtest <us> [gain]     full-resolution shot with a fixed exposure time
+//   fcamtest -n ...          same, but without histogram / sharpness statistics
+//
+// A watcher thread prints every 2 s what each thread is waiting for.
 //
 // Writes /home/user/MyDocs/fcamtest_<n>.jpg and .dng and prints what the
 // sensor really did (exposure, gain, frame time).
@@ -16,6 +19,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <cstdlib>
+#include <pthread.h>
 #include <string>
 
 // Layout checks against offsets read from the N9 library (C++98 static assert).
@@ -57,21 +61,24 @@ static void drainEvents()
 // FCam's daemon threads call themselves "fcam-realtime" and spin until they
 // run SCHED_FIFO. Normally the policy framework promotes them (syspart rule);
 // report their state and try to promote them ourselves.
-static void realtimeThreads()
+static void listThreads(bool promote)
 {
-    struct rlimit rl;
-    getrlimit(RLIMIT_RTPRIO, &rl);
-    fprintf(stderr, "RLIMIT_RTPRIO cur %ld max %ld\n", (long)rl.rlim_cur, (long)rl.rlim_max);
     DIR *d = opendir("/proc/self/task");
-    if (!d) return;
+    if (!d) {
+        fprintf(stderr, "  cannot open /proc/self/task: %s\n", strerror(errno));
+        return;
+    }
     struct dirent *e;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
-        char path[64], comm[32] = "";
+        char path[64], comm[32] = "", wchan[64] = "", state = '?';
         // Kernel 2.6.32 has no /proc/.../comm; the name is in stat as "(name)".
         snprintf(path, sizeof path, "/proc/self/task/%s/stat", e->d_name);
         FILE *f = fopen(path, "r");
-        if (!f) continue;
+        if (!f) {
+            fprintf(stderr, "  cannot open %s: %s\n", path, strerror(errno));
+            continue;
+        }
         char line[256] = "";
         if (fgets(line, sizeof line, f)) {
             char *a = strchr(line, '('), *b = strrchr(line, ')');
@@ -79,21 +86,43 @@ static void realtimeThreads()
                 memcpy(comm, a + 1, b - a - 1);
                 comm[b - a - 1] = 0;
             }
+            if (b && b[1] == ' ') state = b[2];
         }
         fclose(f);
+        snprintf(path, sizeof path, "/proc/self/task/%s/wchan", e->d_name);
+        if ((f = fopen(path, "r"))) {
+            if (!fgets(wchan, sizeof wchan, f)) wchan[0] = 0;
+            fclose(f);
+        }
         int tid = atoi(e->d_name);
         int pol = sched_getscheduler(tid);
-        if (strcmp(comm, "fcam-realtime") == 0 && pol != SCHED_FIFO) {
+        const char *pname = pol == SCHED_FIFO ? "FIFO" : pol == SCHED_RR ? "RR"
+                          : pol == SCHED_OTHER ? "OTHER" : "?";
+        fprintf(stderr, "  thread %d %-14s %-5s %c %s", tid, comm, pname, state, wchan);
+        if (promote && strcmp(comm, "fcam-realtime") == 0 && pol != SCHED_FIFO) {
             struct sched_param sp;
             sp.sched_priority = 1;
             int r = sched_setscheduler(tid, SCHED_FIFO, &sp);
-            fprintf(stderr, "thread %d %s: policy %d -> SCHED_FIFO %s\n", tid, comm, pol,
-                    r == 0 ? "ok" : strerror(errno));
-        } else {
-            fprintf(stderr, "thread %d %s: policy %d\n", tid, comm, pol);
+            fprintf(stderr, " -> SCHED_FIFO %s", r == 0 ? "ok" : strerror(errno));
         }
+        fprintf(stderr, "\n");
     }
     closedir(d);
+}
+
+static FCam::Sensor *gSensor = 0;
+static volatile int gFrames = 0;
+
+static void *watcher(void *)
+{
+    for (int t = 2;; t += 2) {
+        sleep(2);
+        fprintf(stderr, "[%ds] stage: %s, frames received %d, pending frames %d shots %d\n",
+                t, stage, gFrames, gSensor->framesPending(), gSensor->shotsPending());
+        listThreads(false);
+        drainEvents();
+    }
+    return 0;
 }
 
 static void report(const char *what, const FCam::Frame &f)
@@ -107,6 +136,12 @@ static void report(const char *what, const FCam::Frame &f)
 
 int main(int argc, char **argv)
 {
+    bool stats = true;
+    if (argc > 1 && strcmp(argv[1], "-n") == 0) {
+        stats = false;
+        argc--;
+        argv++;
+    }
     int fixedExposure = argc > 1 ? atoi(argv[1]) : 0;
     float fixedGain = argc > 2 ? (float)atof(argv[2]) : 0.0f;
 
@@ -116,6 +151,13 @@ int main(int argc, char **argv)
     FCam::Lens *lens = n9lens;
     s->attach(n9lens);
     signal(SIGALRM, onAlarm);
+    gSensor = s;
+    fprintf(stderr, "fcamtest 3 (statistics %s)\n", stats ? "on" : "off");
+    {
+        struct rlimit rl;
+        getrlimit(RLIMIT_RTPRIO, &rl);
+        fprintf(stderr, "RLIMIT_RTPRIO cur %ld max %ld\n", (long)rl.rlim_cur, (long)rl.rlim_max);
+    }
 
     fprintf(stderr, "sensor: exposure %d..%d us, frame time %d..%d us, gain %.2f..%.2f\n",
             s->minExposure(), s->maxExposure(), s->minFrameTime(), s->maxFrameTime(),
@@ -133,7 +175,9 @@ int main(int argc, char **argv)
     fprintf(stderr, "initialize -> %d\n", rc);
     drainEvents();
     usleep(300000);
-    realtimeThreads();
+    listThreads(true);
+    pthread_t w;
+    pthread_create(&w, 0, watcher, 0);
     if (rc != 0)
         return 1;
 
@@ -144,9 +188,9 @@ int main(int argc, char **argv)
     vf.frameTime = 33333;
     vf.whiteBalance = 5000;
     vf.image = FCam::Image(640, 480, FCam::UYVY);
-    vf.histogram.enabled = true;
+    vf.histogram.enabled = stats;
     vf.histogram.region = FCam::Rect(0, 0, 640, 480);
-    vf.sharpness.enabled = true;
+    vf.sharpness.enabled = stats;
     vf.sharpness.size = FCam::Size(16, 12);
     lens->setFocus(lens->farFocus());
 
@@ -156,6 +200,7 @@ int main(int argc, char **argv)
     FCam::Frame f;
     for (int i = 0; i < 40; i++) {
         f = s->getFrame();
+        gFrames++;
         alarm(15);
         stage = "viewfinder frames";
         if (!f.valid()) {
@@ -192,6 +237,7 @@ int main(int argc, char **argv)
     alarm(20);
     s->capture(full);
     f = s->getFrame();
+    gFrames++;
     alarm(0);
     if (!f.valid()) {
         fprintf(stderr, "full frame invalid\n");
