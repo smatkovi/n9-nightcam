@@ -1,21 +1,16 @@
 // The camera as one QML item: viewfinder plus the capture logic of the four
-// modes. Built on QtMultimediaKit (QCamera, GStreamer camerabin underneath)
-// like Nokia's own QML Camera element, because that is the camera API every
-// N9 has; FCam (what rho-cam used) is not in the SDK sysroot.
+// modes. Built on FCam (the N9's libFCam, declared in fcam/FCamN9.h), which
+// gives real manual exposure and gain and the raw sensor data. A worker
+// thread (KameraFaden, in Kamera.cpp) owns the sensor; this item only draws
+// the viewfinder frames it hands over and keeps the state for QML.
 #ifndef KAMERA_H
 #define KAMERA_H
 
 #include <QDeclarativeItem>
-#include <QFutureWatcher>
-#include <QStringList>
-#include <QTimer>
+#include <QImage>
+#include <QMutex>
 
-#include <qmobilityglobal.h>
-#include <qcamera.h>
-#include <qcameraimagecapture.h>
-#include <qgraphicsvideoitem.h>
-// Harmattan's QtMultimediaKit is built without the QtMobility namespace, so
-// QCamera & co. are global here (and signal signatures read "QCamera::...").
+class KameraFaden;
 
 class Kamera : public QDeclarativeItem
 {
@@ -29,14 +24,14 @@ class Kamera : public QDeclarativeItem
     Q_PROPERTY(int zeitNenner READ zeitNenner WRITE setZeitNenner NOTIFY zeitNennerChanged)
     // Nacht: frames per picture (3, 5, 8)
     Q_PROPERTY(int bilderProFoto READ bilderProFoto WRITE setBilderProFoto NOTIFY bilderProFotoChanged)
-    // keep the unprocessed frame next to the result (as ..._roh.jpg)
+    // keep the raw data of the (first) frame next to the result (..._roh.dng)
     Q_PROPERTY(bool originaleBehalten READ originaleBehalten WRITE setOriginaleBehalten NOTIFY originaleBehaltenChanged)
     Q_PROPERTY(bool aktiv READ aktiv WRITE setAktiv NOTIFY aktivChanged)
 
     Q_PROPERTY(bool bereit READ bereit NOTIFY zustandChanged)        // shutter usable
     Q_PROPERTY(bool beschaeftigt READ beschaeftigt NOTIFY zustandChanged)
     Q_PROPERTY(QString meldung READ meldung NOTIFY zustandChanged)  // status line, German
-    Q_PROPERTY(QString belichtung READ belichtung NOTIFY belichtungChanged)  // "1/60 s  ISO 800"
+    Q_PROPERTY(QString belichtung READ belichtung NOTIFY belichtungChanged)  // "1/15 s  ×8"
     Q_PROPERTY(QString letztesBild READ letztesBild NOTIFY letztesBildChanged)
     Q_PROPERTY(int fokus READ fokus NOTIFY fokusChanged)  // 0 none, 1 searching, 2 sharp, 3 failed
 
@@ -60,7 +55,7 @@ public:
     void setAktiv(bool a);
 
     bool bereit() const;
-    bool beschaeftigt() const { return m_serieOffen > 0 || m_arbeitet; }
+    bool beschaeftigt() const { return m_nimmtAuf || m_arbeitet; }
     QString meldung() const { return m_meldung; }
     QString belichtung() const { return m_belichtung; }
     QString letztesBild() const { return m_letztesBild; }
@@ -72,9 +67,24 @@ public:
     // Time::toString, which rho-cam used, forgot the +1).
     static QString basisName();
 
+    // Worker thread -> item. The newest viewfinder frame is handed over
+    // under a mutex; only one "frame ready" call is queued at a time.
+    void sucherbildAbgeben(const QImage &bild);
+
+    void paint(QPainter *maler, const QStyleOptionGraphicsItem *option, QWidget *widget);
+
 public slots:
     void ausloesen();               // shutter
     void fokussieren(qreal x, qreal y);  // tap on the viewfinder, item coordinates
+
+    // called by the worker thread (queued)
+    void sucherbildDa();
+    void belichtungMeldung(const QString &text);
+    void fokusMeldung(int f);
+    void statusMeldung(const QString &text);
+    void kameraLaeuft();
+    void aufnahmeFertig(bool ok);
+    void verarbeitet(const QString &ergebnis);
 
 signals:
     void modusChanged();
@@ -88,34 +98,14 @@ signals:
     void letztesBildChanged();
     void fokusChanged();
 
-protected:
-    void geometryChanged(const QRectF &neu, const QRectF &alt);
-
-private slots:
-    void kameraFehler(QCamera::Error e);
-    void kameraZustand(QCamera::State z);
-    void sucherGroesse(const QSizeF &g);
-    void kameraStatus(QCamera::Status s);
-    void bereitGeaendert(bool);
-    void gespeichert(int id, const QString &datei);
-    void aufnahmeFehler(int id, QCameraImageCapture::Error fehler, const QString &text);
-    void sperreGeaendert(QCamera::LockStatus s, QCamera::LockChangeReason r);
-    void fokusZeitUm();
-    void belichtungLesen();
-    void verarbeitet();
-
 private:
-    void einstellungenAnwenden();
-    void aufloesungWaehlen();
-    void naechstesBild();
-    void serieFertig();
+    void einstellungenWeitergeben();
     void setMeldung(const QString &m);
     void setFokus(int f);
     void speichernEinstellungen();
+    QRectF bildRechteck() const;
 
-    QCamera *m_kamera;
-    QCameraImageCapture *m_aufnahme;
-    QGraphicsVideoItem *m_sucher;
+    KameraFaden *m_faden;
 
     int m_modus;
     qreal m_ev;
@@ -123,25 +113,20 @@ private:
     int m_bilderProFoto;
     bool m_originaleBehalten;
     bool m_aktiv;
-    bool m_aufloesungGesetzt;
 
-    // the running capture: frames still to take, files taken so far
-    int m_serieOffen;
-    int m_serieModus;
-    bool m_warteAufFokus;
-    bool m_warteAufBereit;
-    QString m_serieName;
-    QStringList m_serieDateien;
+    bool m_laeuft;      // viewfinder frames are coming
+    bool m_nimmtAuf;    // frames of a picture are being taken
+    bool m_arbeitet;    // a picture is being processed / saved
 
-    bool m_arbeitet;
-    QFutureWatcher<QString> m_arbeit;
+    QMutex m_bildSperre;
+    QImage m_neuesBild;     // set by the worker, under m_bildSperre
+    bool m_bildUnterwegs;   // a sucherbildDa() call is queued
+    QImage m_bild;          // what paint() draws
 
     QString m_meldung;
     QString m_belichtung;
     QString m_letztesBild;
     int m_fokus;
-    QTimer m_fokusZeit;
-    QTimer m_belichtungsTakt;
 };
 
 #endif

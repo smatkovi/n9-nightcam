@@ -1,4 +1,4 @@
-// Night camera for the N9: viewfinder full screen, modes on the left,
+// Night camera for the N9: viewfinder (4:3, centred), modes on the left,
 // shutter and last picture on the right, mode settings at the bottom.
 import QtQuick 1.1
 import com.nokia.meego 1.0
@@ -14,7 +14,7 @@ Rectangle {
     property variant modusHilfe: [
         "Automatik",
         "Kurze Belichtung für Bewegtes, z. B. aus dem Zug",
-        "1/" + kam.zeitNenner + " s, ISO 800, danach aufgehellt und entrauscht",
+        "1/" + kam.zeitNenner + " s, danach aufgehellt und entrauscht",
         kam.bilderProFoto + " Bilder werden übereinandergelegt. Handy ruhig auflegen."
     ]
 
@@ -24,15 +24,25 @@ Rectangle {
         aktiv: Qt.application.active
     }
 
-    // Tap on the picture: focus
+    // where the focus frame sits; the shutter focuses the centre
+    property real fokusX: width / 2
+    property real fokusY: height / 2
+
+    // Tap on the picture: focus there
     MouseArea {
         anchors.fill: parent
-        onClicked: kam.fokussieren(mouse.x, mouse.y)
+        onClicked: {
+            if (kam.beschaeftigt)
+                return
+            wurzel.fokusX = mouse.x
+            wurzel.fokusY = mouse.y
+            kam.fokussieren(mouse.x, mouse.y)
+        }
     }
 
-    // Focus frame in the middle (the N9 focuses the centre)
     Rectangle {
-        anchors.centerIn: parent
+        x: Math.max(0, Math.min(wurzel.width - width, wurzel.fokusX - width / 2))
+        y: Math.max(0, Math.min(wurzel.height - height, wurzel.fokusY - height / 2))
         width: 130
         height: 96
         radius: 8
@@ -162,7 +172,13 @@ Rectangle {
         MouseArea {
             id: ausloeserMaus
             anchors.fill: parent
-            onClicked: kam.ausloesen()
+            onClicked: {
+                if (kam.fokus != 2) {
+                    wurzel.fokusX = wurzel.width / 2
+                    wurzel.fokusY = wurzel.height / 2
+                }
+                kam.ausloesen()
+            }
         }
     }
 
@@ -216,8 +232,7 @@ Rectangle {
         }
 
         Chip {
-            visible: kam.modus >= 2
-            text: kam.originaleBehalten ? "Original: ja" : "Original: nein"
+            text: kam.originaleBehalten ? "RAW: ja" : "RAW: nein"
             breite: 150
             gewaehlt: kam.originaleBehalten
             onGeklickt: kam.originaleBehalten = !kam.originaleBehalten

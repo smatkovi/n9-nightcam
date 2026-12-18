@@ -1,6 +1,7 @@
 #include "Bildarbeit.h"
 
 #include <QImageReader>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <vector>
@@ -102,21 +103,6 @@ QImage laden(const QString &datei)
 }
 
 }  // namespace
-
-// Float colour planes: averaging and stretching dark pictures needs more
-// than 8 bits, or the colour falls apart into blotches after a 10x gain.
-struct Ebenen {
-    int w, h;
-    std::vector<float> r, g, b;
-    void anlegen(int breite, int hoehe)
-    {
-        w = breite;
-        h = hoehe;
-        r.assign(w * h, 0.f);
-        g.assign(w * h, 0.f);
-        b.assign(w * h, 0.f);
-    }
-};
 
 namespace {
 
@@ -440,6 +426,163 @@ QImage stapeln(const QStringList &dateien, Ergebnis *ergebnis)
     QImage aus = tonwerteEbenen(ebenen, 0.36, 0.85);
     e->ok = true;
     return aus;
+}
+
+
+// --- raw ----------------------------------------------------------------------
+
+void rohHalbieren(const unsigned short *roh, int breite, int hoehe, int zeilenBytes,
+                  int muster, Ebenen &aus)
+{
+    aus.anlegen(breite / 2, hoehe / 2);
+    // position of red and blue inside the 2x2 quad, greens are the other two
+    int rx = 0, ry = 0;
+    switch (muster) {
+    case BGGR: rx = 1; ry = 1; break;
+    case GRBG: rx = 1; ry = 0; break;
+    case GBRG: rx = 0; ry = 1; break;
+    default: break;
+    }
+    const int bx = 1 - rx, by = 1 - ry;
+    const char *basis = reinterpret_cast<const char *>(roh);
+    for (int y = 0; y < aus.h; ++y) {
+        const unsigned short *z[2] = {
+            reinterpret_cast<const unsigned short *>(basis + (2 * y) * zeilenBytes),
+            reinterpret_cast<const unsigned short *>(basis + (2 * y + 1) * zeilenBytes)
+        };
+        float *r = &aus.r[y * aus.w], *g = &aus.g[y * aus.w], *b = &aus.b[y * aus.w];
+        for (int x = 0; x < aus.w; ++x) {
+            const int x2 = 2 * x;
+            r[x] = z[ry][x2 + rx];
+            b[x] = z[by][x2 + bx];
+            g[x] = 0.5f * (z[ry][x2 + bx] + z[by][x2 + rx]);
+        }
+    }
+}
+
+namespace {
+
+// Brightness below which 99.7 % of the planes lie (sampled).
+float hellPunktEbenen(const Ebenen &e)
+{
+    std::vector<float> werte;
+    werte.reserve(e.w * e.h / 49 + 1);
+    for (int i = 0; i < e.w * e.h; i += 49)
+        werte.push_back(lumaVon(e.r[i], e.g[i], e.b[i]));
+    if (werte.empty())
+        return 1.f;
+    const size_t k = size_t(werte.size() * 0.997);
+    std::nth_element(werte.begin(), werte.begin() + (k < werte.size() ? k : werte.size() - 1),
+                     werte.end());
+    const float v = werte[k < werte.size() ? k : werte.size() - 1];
+    return v > 0.01f ? v : 0.01f;
+}
+
+void skalieren(Ebenen &e, float f)
+{
+    for (int i = 0; i < e.w * e.h; ++i) {
+        e.r[i] *= f;
+        e.g[i] *= f;
+        e.b[i] *= f;
+    }
+}
+
+}  // namespace
+
+QImage helligkeitsBild(const Ebenen &e)
+{
+    const float f = 220.f / hellPunktEbenen(e);
+    QImage aus(e.w, e.h, QImage::Format_RGB32);
+    for (int y = 0; y < e.h; ++y) {
+        QRgb *d = reinterpret_cast<QRgb *>(aus.scanLine(y));
+        for (int x = 0; x < e.w; ++x) {
+            const int i = y * e.w + x;
+            const int v = klemmen(int(f * lumaVon(e.r[i], e.g[i], e.b[i])), 0, 255);
+            d[x] = qRgb(v, v, v);
+        }
+    }
+    return aus;
+}
+
+QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigung)
+{
+    // tonwerteEbenen() works on 0..255 with a fine histogram; bring the
+    // bright end (lights excepted) to ~240 first.
+    skalieren(e, 240.f / hellPunktEbenen(e));
+    // Grey world on the mid tones: the raw data has no white balance yet.
+    double s[3] = { 0, 0, 0 };
+    for (int i = 0; i < e.w * e.h; i += 5) {
+        const float r = e.r[i], g = e.g[i], b = e.b[i];
+        if (r < 2.f || g < 2.f || b < 2.f || r > 230.f || g > 230.f || b > 230.f)
+            continue;
+        s[0] += r;
+        s[1] += g;
+        s[2] += b;
+    }
+    float kr = 1.f, kb = 1.f;
+    if (s[0] > 0 && s[1] > 0 && s[2] > 0) {
+        kr = float(s[1] / s[0]);
+        kb = float(s[1] / s[2]);
+        kr = kr < 0.5f ? 0.5f : (kr > 2.5f ? 2.5f : kr);
+        kb = kb < 0.5f ? 0.5f : (kb > 2.5f ? 2.5f : kb);
+    }
+    // Clip at white: blown lights would otherwise turn coloured once the
+    // colour planes are blurred around them.
+    for (int i = 0; i < e.w * e.h; ++i) {
+        e.r[i] = qMin(e.r[i] * kr, 255.f);
+        e.g[i] = qMin(e.g[i], 255.f);
+        e.b[i] = qMin(e.b[i] * kb, 255.f);
+    }
+    glaetten(e, rFarbe, rLuma);
+    return tonwerteEbenen(e, ziel, saettigung);
+}
+
+bool Stapler::hinzufuegen(const Ebenen &bild)
+{
+    if (bild.leer())
+        return false;
+    int dx = 0, dy = 0;
+    if (m_bilder == 0) {
+        m_referenz = helligkeitsBild(bild);
+        m_summe.anlegen(bild.w, bild.h);
+        m_anzahl.assign(bild.w * bild.h, 0);
+    } else {
+        if (bild.w != m_summe.w || bild.h != m_summe.h)
+            return false;
+        if (!verschiebungFinden(m_referenz, helligkeitsBild(bild), &dx, &dy))
+            return false;
+    }
+    const int w = bild.w, h = bild.h;
+    for (int y = 0; y < h; ++y) {
+        const int qy = y + dy;
+        if (qy < 0 || qy >= h)
+            continue;
+        const int x0 = qMax(0, -dx), x1 = qMin(w, w - dx);
+        for (int x = x0; x < x1; ++x) {
+            const int i = y * w + x, q = qy * w + x + dx;
+            m_summe.r[i] += bild.r[q];
+            m_summe.g[i] += bild.g[q];
+            m_summe.b[i] += bild.b[q];
+            ++m_anzahl[i];
+        }
+    }
+    ++m_bilder;
+    return true;
+}
+
+void Stapler::ergebnis(Ebenen &aus)
+{
+    aus = Ebenen();
+    std::swap(aus, m_summe);
+    for (int i = 0; i < aus.w * aus.h; ++i) {
+        const float n = m_anzahl[i] ? float(m_anzahl[i]) : 1.f;
+        aus.r[i] /= n;
+        aus.g[i] /= n;
+        aus.b[i] /= n;
+    }
+    std::vector<unsigned char>().swap(m_anzahl);
+    m_referenz = QImage();
+    m_bilder = 0;
 }
 
 }

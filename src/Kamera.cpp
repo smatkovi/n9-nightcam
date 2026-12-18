@@ -1,128 +1,575 @@
 #include "Kamera.h"
 #include "Bildarbeit.h"
+#include "fcam/FCamN9.h"
 
 #include <QDateTime>
-#include <QDebug>
 #include <QDir>
 #include <QFile>
-#include <QFileInfo>
+#include <QMetaObject>
+#include <QPainter>
 #include <QSettings>
+#include <QThread>
+#include <QThreadPool>
 #include <QtConcurrentRun>
 
-#include <qcameraexposure.h>
-#include <qcamerafocus.h>
-#include <qgraphicsvideoitem.h>
-#include <qmediaencodersettings.h>
+#include <cmath>
+#include <vector>
 
 namespace {
 
-// Hidden working directory for frames that only feed the stacking; the
-// tracker (and so the gallery) skips dot directories.
-QString arbeitsOrdner()
+const int SUCHER_B = 640, SUCHER_H = 480;   // viewfinder frames, UYVY
+const int SUCHER_MAX_ZEIT = 66000;          // viewfinder exposure cap: 15 fps
+const int HAND_MAX_ZEIT = 66000;            // Auto: longest exposure held by hand (1/15 s)
+const int SPORT_MAX_ZEIT = 4000;            // Sport: 1/250 s
+const int NACHT_MAX_ZEIT = 1000000;         // Nacht: 1 s per frame, phone put down
+const int SCHAERFE_B = 16, SCHAERFE_H = 12; // sharpness map cells
+
+void aufrufen(QObject *ziel, const char *methode)
 {
-    return QDir::homePath() + QLatin1String("/MyDocs/.nachtkamera");
+    QMetaObject::invokeMethod(ziel, methode, Qt::QueuedConnection);
 }
 
-struct Arbeit {
-    int modus;
-    QStringList dateien;   // captured frames, first one is the reference
-    QString ziel;          // final picture
-    QString roh;           // where to keep the original, empty = delete
-};
-
-// Runs in a worker thread (QtConcurrent). Returns the saved file or an
-// error text starting with "!".
-QString verarbeiten(Arbeit a)
+void aufrufen(QObject *ziel, const char *methode, const QString &text)
 {
-    QImage aus;
-    if (a.modus == Kamera::SportNacht) {
-        QImage bild(a.dateien.first());
-        if (bild.isNull())
-            return QString::fromUtf8("!Foto lässt sich nicht lesen");
-        aus = Bildarbeit::aufhellen(bild);
-    } else {
-        Bildarbeit::Ergebnis e;
-        aus = Bildarbeit::stapeln(a.dateien, &e);
-        if (!e.ok)
-            return QLatin1String("!") + e.fehler;
-    }
-    if (!aus.save(a.ziel, "JPEG", 92))
-        return QString::fromUtf8("!Speichern fehlgeschlagen (MyDocs voll?)");
+    QMetaObject::invokeMethod(ziel, methode, Qt::QueuedConnection, Q_ARG(QString, text));
+}
 
-    // Originals: keep the first frame next to the result, drop the rest.
-    for (int i = 0; i < a.dateien.size(); ++i) {
-        if (i == 0 && !a.roh.isEmpty()) {
-            if (a.dateien.at(0) != a.roh) {
-                QFile::remove(a.roh);
-                QFile::rename(a.dateien.at(0), a.roh);
+void aufrufen(QObject *ziel, const char *methode, int wert)
+{
+    QMetaObject::invokeMethod(ziel, methode, Qt::QueuedConnection, Q_ARG(int, wert));
+}
+
+void aufrufen(QObject *ziel, const char *methode, bool wert)
+{
+    QMetaObject::invokeMethod(ziel, methode, Qt::QueuedConnection, Q_ARG(bool, wert));
+}
+
+QString zeitText(int us)
+{
+    if (us >= 450000)
+        return QString::number(us / 1e6, 'f', 1) + QLatin1String(" s");
+    return QLatin1String("1/") + QString::number(qRound(1e6 / qMax(us, 1))) + QLatin1String(" s");
+}
+
+QString belichtungsText(int us, float gain, int bilder)
+{
+    QString t = zeitText(us) + QString::fromUtf8("  ×")
+        + QString::number(gain, 'f', gain < 10 ? 1 : 0);
+    if (bilder > 1)
+        t += QString::fromUtf8("  · %1 Bilder").arg(bilder);
+    return t;
+}
+
+// UYVY viewfinder frame -> RGB32, brightness multiplied by verstaerkung
+// (preview only; the dark night viewfinder would be black otherwise).
+// *mittelY gets the mean brightness of the output.
+QImage sucherBild(const FCam::Image &bild, float verstaerkung, int *mittelY)
+{
+    const int w = bild.width(), h = bild.height();
+    QImage aus(w, h, QImage::Format_RGB32);
+    const int v = int(verstaerkung * 256);
+    long long summe = 0;
+    for (int y = 0; y < h; ++y) {
+        const unsigned char *s = bild(0, y);
+        QRgb *d = reinterpret_cast<QRgb *>(aus.scanLine(y));
+        for (int x = 0; x + 1 < w; x += 2, s += 4) {
+            const int u = s[0] - 128, vv = s[2] - 128;
+            const int rd = (359 * vv) >> 8, gd = (88 * u + 183 * vv) >> 8, bd = (454 * u) >> 8;
+            for (int k = 0; k < 2; ++k) {
+                const int l = (s[1 + 2 * k] * v) >> 8;
+                summe += l;
+                const int r = l + rd, g = l - gd, b = l + bd;
+                d[x + k] = qRgb(r < 0 ? 0 : (r > 255 ? 255 : r), g < 0 ? 0 : (g > 255 ? 255 : g),
+                                b < 0 ? 0 : (b > 255 ? 255 : b));
             }
-        } else {
-            QFile::remove(a.dateien.at(i));
         }
     }
-    return a.ziel;
+    *mittelY = int(summe / (w * h));
+    return aus;
 }
 
-const char *modusSchluessel = "modus";
+// RGB24 (FCam::demosaic) -> QImage
+QImage rgbBild(const FCam::Image &bild)
+{
+    const int w = bild.width(), h = bild.height();
+    QImage aus(w, h, QImage::Format_RGB32);
+    for (int y = 0; y < h; ++y) {
+        const unsigned char *s = bild(0, y);
+        QRgb *d = reinterpret_cast<QRgb *>(aus.scanLine(y));
+        for (int x = 0; x < w; ++x, s += 3)
+            d[x] = qRgb(s[0], s[1], s[2]);
+    }
+    return aus;
+}
+
+// One picture to finish in the thread pool.
+struct Arbeit {
+    Kamera *kamera;
+    int modus;
+    bool entwickeln;            // raw path (dark): planes -> Bildarbeit::entwickeln
+    FCam::Frame bild;           // normal path: demosaic this frame
+    Bildarbeit::Ebenen ebenen;  // raw path
+    FCam::Frame roh;            // keep as DNG (invalid = no)
+    QString ziel;
+    QString rohZiel;
+};
+
+void fertigstellen(Arbeit a)
+{
+    QString ergebnis;
+    QImage aus;
+    if (a.entwickeln) {
+        if (a.modus == Kamera::Nacht)
+            aus = Bildarbeit::entwickeln(a.ebenen, 6, 0, 0.36, 0.85);
+        else
+            aus = Bildarbeit::entwickeln(a.ebenen, 12, 1, 0.40, 0.7);
+        a.ebenen = Bildarbeit::Ebenen();
+    } else if (a.bild.valid()) {
+        FCam::Image rgb = FCam::demosaic(a.bild, 50.0f, true, 0, 2.2f);
+        a.bild = FCam::Frame();
+        if (rgb.valid())
+            aus = rgbBild(rgb);
+    }
+    if (aus.isNull())
+        ergebnis = QString::fromUtf8("!Bild ließ sich nicht verarbeiten");
+    else if (!aus.save(a.ziel, "JPEG", 92))
+        ergebnis = QString::fromUtf8("!Speichern fehlgeschlagen (MyDocs voll?)");
+    else
+        ergebnis = a.ziel;
+    if (a.roh.valid() && !ergebnis.startsWith(QLatin1Char('!')))
+        FCam::saveDNG(a.roh, std::string(a.rohZiel.toLocal8Bit().constData()));
+    aufrufen(a.kamera, "verarbeitet", ergebnis);
+}
 
 }  // namespace
 
+// --- worker thread ------------------------------------------------------------
+
+// Owns the FCam sensor and lens: streams the viewfinder, meters, focuses
+// and takes the pictures. Talks to the item only through queued calls.
+class KameraFaden : public QThread
+{
+public:
+    struct Einstellungen {
+        int modus;
+        double ev;
+        int zeitNenner;
+        int bilder;
+        bool originale;
+        Einstellungen() : modus(0), ev(0), zeitNenner(60), bilder(5), originale(false) {}
+    };
+
+    explicit KameraFaden(Kamera *k)
+        : m_kamera(k), m_sensor(0), m_linse(0), m_halt(false), m_ausloesen(false),
+          m_fokusWunsch(false), m_fx(0.5f), m_fy(0.5f), m_bedarf(33000),
+          m_afLaeuft(false), m_afDannAusloesen(false), m_afSchritt(0), m_afWarten(0),
+          m_afX0(0), m_afY0(0), m_afX1(0), m_afY1(0), m_fokusStand(0) {}
+
+    // Stops the thread and waits for it: at most one frame (or the picture
+    // being taken).
+    void anhalten()
+    {
+        {
+            QMutexLocker l(&m_sperre);
+            m_halt = true;
+        }
+        wait();
+    }
+
+    void einstellen(const Einstellungen &e)
+    {
+        QMutexLocker l(&m_sperre);
+        m_einst = e;
+    }
+
+    void ausloesen(const QString &name)
+    {
+        QMutexLocker l(&m_sperre);
+        m_ausloesen = true;
+        m_name = name;
+    }
+
+    void fokussieren(float fx, float fy)
+    {
+        QMutexLocker l(&m_sperre);
+        m_fokusWunsch = true;
+        m_fx = fx;
+        m_fy = fy;
+    }
+
+protected:
+    void run();
+
+private:
+    struct Plan {
+        int zeit;
+        float gain;
+        int bilder;
+        bool entwickeln;
+    };
+    Plan planen(const Einstellungen &e) const;
+    void fokusStarten(float fx, float fy);
+    void fokusSchritt(const FCam::Frame &f);
+    void aufnehmen(const Einstellungen &e, const QString &name);
+
+    Kamera *m_kamera;
+    FCam::N9::Sensor *m_sensor;
+    FCam::N9::Lens *m_linse;
+    FCam::Shot m_sucher;
+
+    QMutex m_sperre;            // guards the fields up to m_fy
+    bool m_halt;
+    Einstellungen m_einst;
+    bool m_ausloesen;
+    QString m_name;
+    bool m_fokusWunsch;
+    float m_fx, m_fy;
+
+    // metering (worker only): exposure x gain the scene needs, in us
+    double m_bedarf;
+    // autofocus sweep (worker only)
+    bool m_afLaeuft;
+    bool m_afDannAusloesen;
+    int m_afSchritt, m_afWarten;
+    int m_afX0, m_afY0, m_afX1, m_afY1;
+    std::vector<float> m_afPos;
+    std::vector<double> m_afWert;
+    int m_fokusStand;           // 0 none, 2 sharp, 3 failed
+    QString m_wartenderName;
+    Einstellungen m_wartendeEinst;
+};
+
+KameraFaden::Plan KameraFaden::planen(const Einstellungen &e) const
+{
+    Plan p;
+    p.bilder = 1;
+    p.entwickeln = false;
+    const FCam::Sensor *s = m_sensor;
+    const float maxGain = s->maxGain();
+    const double gesamt = m_bedarf * (e.modus == Kamera::SportNacht ? 1.0 : std::pow(2.0, e.ev));
+    int grenze = HAND_MAX_ZEIT;
+    if (e.modus == Kamera::Sport)
+        grenze = SPORT_MAX_ZEIT;
+    else if (e.modus == Kamera::SportNacht)
+        grenze = 1000000 / qMax(1, e.zeitNenner);
+    else if (e.modus == Kamera::Nacht)
+        grenze = NACHT_MAX_ZEIT;
+    p.zeit = int(qBound(double(s->minExposure()), gesamt, double(grenze)));
+    p.gain = float(qBound(1.0, gesamt / p.zeit, double(maxGain)));
+    if (e.modus == Kamera::Nacht) {
+        p.bilder = qBound(1, e.bilder, 12);
+        p.entwickeln = true;
+    } else if (e.modus == Kamera::SportNacht) {
+        p.entwickeln = true;
+    } else {
+        // Too dark even at full gain: the brightening raw path instead of
+        // a black picture.
+        p.entwickeln = gesamt > 1.5 * p.zeit * p.gain;
+    }
+    return p;
+}
+
+void KameraFaden::run()
+{
+    m_sensor = new FCam::N9::Sensor;
+    m_linse = new FCam::N9::Lens;
+    FCam::Sensor *s = m_sensor;     // calls through the base class, via the vtable
+    FCam::Lens *linse = m_linse;
+    s->attach(m_linse);
+    if (s->initialize(0) != 0) {
+        aufrufen(m_kamera, "statusMeldung", QString::fromUtf8("Kamera lässt sich nicht starten"));
+        delete m_linse;
+        delete m_sensor;
+        m_linse = 0;
+        m_sensor = 0;
+        return;
+    }
+
+    m_sucher = FCam::Shot();
+    m_sucher.exposure = 33000;
+    m_sucher.gain = 1.0f;
+    m_sucher.frameTime = 33333;
+    m_sucher.whiteBalance = 5000;
+    m_sucher.image = FCam::Image(SUCHER_B, SUCHER_H, FCam::UYVY, FCam::Image::AutoAllocate);
+    m_sucher.histogram.enabled = true;
+    m_sucher.histogram.region = FCam::Rect(0, 0, SUCHER_B, SUCHER_H);
+    m_sucher.sharpness.enabled = true;
+    m_sucher.sharpness.size = FCam::Size(SCHAERFE_B, SCHAERFE_H);
+    linse->setFocus(0.3f);      // ~ hyperfocal until the first autofocus
+    s->stream(m_sucher);
+
+    bool erstesBild = true;
+    int bildNr = 0;
+    QString letzteBelichtung;
+    for (;;) {
+        bool halt, ausloesen, fokus;
+        float fx, fy;
+        Einstellungen e;
+        QString name;
+        {
+            QMutexLocker l(&m_sperre);
+            halt = m_halt;
+            ausloesen = m_ausloesen;
+            m_ausloesen = false;
+            fokus = m_fokusWunsch;
+            m_fokusWunsch = false;
+            fx = m_fx;
+            fy = m_fy;
+            e = m_einst;
+            name = m_name;
+        }
+        if (halt)
+            break;
+        if (fokus && !m_afLaeuft)
+            fokusStarten(fx, fy);
+        if (ausloesen) {
+            // The still modes focus first, unless already sharp; the sport
+            // modes fire at once (the train does not wait).
+            const bool scharfStellen = (e.modus == Kamera::Auto || e.modus == Kamera::Nacht)
+                && m_fokusStand != 2;
+            if (scharfStellen) {
+                m_afDannAusloesen = true;
+                m_wartenderName = name;
+                m_wartendeEinst = e;
+                if (!m_afLaeuft)
+                    fokusStarten(0.5f, 0.5f);
+            } else {
+                aufnehmen(e, name);
+                s->stream(m_sucher);
+                continue;
+            }
+        }
+
+        FCam::Frame f = s->getFrame();
+        if (!f.valid() || f.image().type() != FCam::UYVY || !f.image().valid())
+            continue;
+
+        // Exposure stays fixed while the autofocus sweeps, or the sharpness
+        // values would change with it.
+        if (!m_afLaeuft) {
+            FCam::autoExpose(&m_sucher, f, s->maxGain(), SUCHER_MAX_ZEIT);
+            FCam::autoWhiteBalance(&m_sucher, f);
+            s->stream(m_sucher);
+        }
+
+        // Metering: what the automatic reached, plus what is still missing
+        // when it is at its limit (preview brightness is gamma coded, ~2.2).
+        const double erreicht = double(f.exposure()) * f.gain();
+        const float vorschau = float(qBound(1.0, std::sqrt(m_bedarf / qMax(erreicht, 1.0)), 4.0));
+        int mittel = 128;
+        QImage bild = sucherBild(f.image(), vorschau, &mittel);
+        const int yRoh = int(mittel / vorschau);
+        double bedarf = erreicht;
+        const bool amAnschlag = f.gain() >= s->maxGain() * 0.95f
+            && f.exposure() >= SUCHER_MAX_ZEIT * 0.9;
+        if (amAnschlag && yRoh < 100)
+            bedarf *= qBound(1.0, std::pow(110.0 / qMax(yRoh, 2), 2.2), 64.0);
+        m_bedarf = 0.7 * m_bedarf + 0.3 * bedarf;
+        m_kamera->sucherbildAbgeben(bild);
+        if (erstesBild) {
+            erstesBild = false;
+            aufrufen(m_kamera, "kameraLaeuft");
+        }
+
+        if (m_afLaeuft) {
+            fokusSchritt(f);
+            if (!m_afLaeuft && m_afDannAusloesen) {
+                m_afDannAusloesen = false;
+                aufnehmen(m_wartendeEinst, m_wartenderName);
+                s->stream(m_sucher);
+            }
+        }
+
+        if (++bildNr % 5 == 0) {
+            const Plan p = planen(e);
+            const QString t = belichtungsText(p.zeit, p.gain, p.bilder);
+            if (t != letzteBelichtung) {
+                letzteBelichtung = t;
+                aufrufen(m_kamera, "belichtungMeldung", t);
+            }
+        }
+    }
+
+    s->stopStreaming();
+    for (int i = 0; i < 8 && (s->shotsPending() > 0 || s->framesPending() > 0); ++i)
+        s->getFrame();
+    s->stop();
+    delete m_linse;
+    delete m_sensor;
+    m_linse = 0;
+    m_sensor = 0;
+}
+
+// --- autofocus: sweep the lens, take the sharpest position --------------------
+
+void KameraFaden::fokusStarten(float fx, float fy)
+{
+    // diopters: infinity .. 11 cm, denser at the far end
+    static const float pos[] = { 0.0f, 0.35f, 0.7f, 1.1f, 1.6f, 2.3f, 3.2f, 4.5f, 6.3f, 9.0f };
+    m_afPos.assign(pos, pos + sizeof pos / sizeof pos[0]);
+    m_afWert.assign(m_afPos.size(), 0.0);
+    const int cx = qBound(0, int(fx * SCHAERFE_B), SCHAERFE_B - 1);
+    const int cy = qBound(0, int(fy * SCHAERFE_H), SCHAERFE_H - 1);
+    m_afX0 = qMax(0, cx - 2);
+    m_afX1 = qMin(SCHAERFE_B - 1, cx + 2);
+    m_afY0 = qMax(0, cy - 2);
+    m_afY1 = qMin(SCHAERFE_H - 1, cy + 1);
+    m_afSchritt = 0;
+    m_afWarten = 2;
+    m_afLaeuft = true;
+    m_fokusStand = 0;
+    FCam::Lens *linse = m_linse;
+    linse->setFocus(m_afPos[0]);
+    aufrufen(m_kamera, "fokusMeldung", 1);
+}
+
+void KameraFaden::fokusSchritt(const FCam::Frame &f)
+{
+    FCam::Lens *linse = m_linse;
+    if (linse->focusChanging())
+        return;
+    if (m_afWarten > 0) {      // frames still exposed while the lens moved
+        --m_afWarten;
+        return;
+    }
+    const FCam::SharpnessMap &k = f.sharpness();
+    double summe = 0;
+    if (k.valid() && k.width() == SCHAERFE_B && k.height() == SCHAERFE_H) {
+        for (int y = m_afY0; y <= m_afY1; ++y)
+            for (int x = m_afX0; x <= m_afX1; ++x)
+                summe += k(x, y);
+    }
+    m_afWert[m_afSchritt] = summe;
+    if (++m_afSchritt < int(m_afPos.size())) {
+        linse->setFocus(m_afPos[m_afSchritt]);
+        m_afWarten = 2;
+        return;
+    }
+    int beste = 0;
+    double kleinste = m_afWert[0];
+    for (int i = 1; i < int(m_afWert.size()); ++i) {
+        if (m_afWert[i] > m_afWert[beste])
+            beste = i;
+        kleinste = qMin(kleinste, m_afWert[i]);
+    }
+    m_afLaeuft = false;
+    qWarning("nachtkamera: Fokus bestes %d (%.2f dpt), Schaerfe %.0f..%.0f", beste,
+             m_afPos[beste], kleinste, m_afWert[beste]);
+    // No clear peak (dark, flat wall): park near hyperfocal, most night
+    // scenes are far away.
+    if (m_afWert[beste] <= 0 || m_afWert[beste] < 1.15 * kleinste) {
+        linse->setFocus(0.3f);
+        m_fokusStand = 3;
+    } else {
+        linse->setFocus(m_afPos[beste]);
+        m_fokusStand = 2;
+    }
+    aufrufen(m_kamera, "fokusMeldung", m_fokusStand);
+}
+
+// --- capture --------------------------------------------------------------------
+
+void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
+{
+    FCam::Sensor *s = m_sensor;
+    const Plan p = planen(e);
+    const FCam::Size gross = s->maxImageSize();
+    qWarning("nachtkamera: Aufnahme Modus %d, %d us, Gain %.2f, %d Bild(er), %s", e.modus,
+             p.zeit, p.gain, p.bilder, p.entwickeln ? "entwickeln" : "demosaic");
+
+    FCam::Shot shot = m_sucher;
+    shot.histogram.enabled = false;
+    shot.sharpness.enabled = false;
+    shot.exposure = p.zeit;
+    shot.gain = p.gain;
+    shot.frameTime = qMax(p.zeit + 1000, s->minFrameTime());
+    shot.image = FCam::Image(gross, FCam::RAW, FCam::Image::AutoAllocate);
+    std::vector<FCam::Shot> shots(p.bilder, shot);
+    s->stopStreaming();
+    s->capture(shots);
+    if (p.bilder > 1)
+        aufrufen(m_kamera, "statusMeldung",
+                 QString::fromUtf8("Stillhalten … 1/%1").arg(p.bilder));
+
+    Arbeit a;
+    a.kamera = m_kamera;
+    a.modus = e.modus;
+    a.entwickeln = p.entwickeln;
+    a.ziel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String(".jpg");
+    a.rohZiel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String("_roh.dng");
+    Bildarbeit::Stapler stapler;
+    int bekommen = 0, uebersprungen = 0;
+    while (bekommen < p.bilder) {
+        FCam::Frame f = s->getFrame();
+        if (!f.valid())
+            break;
+        const FCam::Image img = f.image();
+        // viewfinder frames still in the pipeline come out first
+        if (img.type() != FCam::RAW || int(img.width()) != gross.width || !img.valid()) {
+            if (++uebersprungen > 20)
+                break;
+            continue;
+        }
+        ++bekommen;
+        qWarning("nachtkamera: Bild %d: %d us (gewollt %d), Gain %.2f", bekommen, f.exposure(),
+                 p.zeit, f.gain());
+        if (bekommen == 1 && e.originale)
+            a.roh = f;
+        if (p.entwickeln) {
+            Bildarbeit::Ebenen ebenen;
+            Bildarbeit::rohHalbieren(reinterpret_cast<const unsigned short *>(img(0, 0)),
+                                     img.width(), img.height(), img.bytesPerRow(),
+                                     int(f.platform().bayerPattern()), ebenen);
+            if (p.bilder > 1) {
+                if (!stapler.hinzufuegen(ebenen))
+                    qWarning("nachtkamera: Bild %d passt nicht, verworfen", bekommen);
+            } else {
+                a.ebenen = ebenen;
+            }
+        } else {
+            a.bild = f;
+        }
+        if (bekommen < p.bilder)
+            aufrufen(m_kamera, "statusMeldung", QString::fromUtf8("Stillhalten … %1/%2")
+                     .arg(bekommen + 1).arg(p.bilder));
+    }
+    if (p.bilder > 1 && stapler.bilder() > 0)
+        stapler.ergebnis(a.ebenen);
+
+    const bool ok = bekommen > 0 && (p.entwickeln ? !a.ebenen.leer() : a.bild.valid());
+    aufrufen(m_kamera, "aufnahmeFertig", ok);
+    if (ok)
+        QtConcurrent::run(fertigstellen, a);
+}
+
+// --- item -------------------------------------------------------------------------
+
 Kamera::Kamera(QDeclarativeItem *parent)
-    : QDeclarativeItem(parent),
-      m_kamera(0), m_aufnahme(0), m_sucher(0),
+    : QDeclarativeItem(parent), m_faden(0),
       m_modus(Auto), m_ev(0), m_zeitNenner(60), m_bilderProFoto(5),
-      m_originaleBehalten(true), m_aktiv(false), m_aufloesungGesetzt(false),
-      m_serieOffen(0), m_serieModus(Auto), m_warteAufFokus(false), m_warteAufBereit(false),
-      m_arbeitet(false), m_fokus(0)
+      m_originaleBehalten(false), m_aktiv(false),
+      m_laeuft(false), m_nimmtAuf(false), m_arbeitet(false), m_bildUnterwegs(false),
+      m_fokus(0)
 {
     setFlag(QGraphicsItem::ItemHasNoContents, false);
 
     QSettings s;
-    m_modus = qBound(0, s.value(QLatin1String(modusSchluessel), int(Auto)).toInt(), 3);
+    m_modus = qBound(0, s.value(QLatin1String("modus"), int(Auto)).toInt(), 3);
     m_ev = qBound(-2.0, s.value(QLatin1String("ev"), 0.0).toDouble(), 2.0);
     m_zeitNenner = s.value(QLatin1String("zeitNenner"), 60).toInt();
     m_bilderProFoto = s.value(QLatin1String("bilderProFoto"), 5).toInt();
-    m_originaleBehalten = s.value(QLatin1String("originaleBehalten"), true).toBool();
-
-    m_kamera = new QCamera(this);
-    m_sucher = new QGraphicsVideoItem(this);
-    m_sucher->setAspectRatioMode(Qt::KeepAspectRatio);
-    m_kamera->setViewfinder(m_sucher);
-    m_kamera->setCaptureMode(QCamera::CaptureStillImage);
-    m_aufnahme = new QCameraImageCapture(m_kamera, this);
-
-    connect(m_kamera, SIGNAL(statusChanged(QCamera::Status)),
-            this, SLOT(kameraStatus(QCamera::Status)));
-    connect(m_kamera, SIGNAL(stateChanged(QCamera::State)),
-            this, SLOT(kameraZustand(QCamera::State)));
-    connect(m_kamera, SIGNAL(error(QCamera::Error)), this, SLOT(kameraFehler(QCamera::Error)));
-    connect(m_sucher, SIGNAL(nativeSizeChanged(QSizeF)), this, SLOT(sucherGroesse(QSizeF)));
-    qWarning("nachtkamera: Kamera verfuegbar=%d, Fehler=%d", int(m_kamera->isAvailable()),
-             int(m_kamera->availabilityError()));
-    connect(m_kamera, SIGNAL(lockStatusChanged(QCamera::LockStatus,QCamera::LockChangeReason)),
-            this, SLOT(sperreGeaendert(QCamera::LockStatus,QCamera::LockChangeReason)));
-    connect(m_aufnahme, SIGNAL(readyForCaptureChanged(bool)), this, SLOT(bereitGeaendert(bool)));
-    connect(m_aufnahme, SIGNAL(imageSaved(int,QString)), this, SLOT(gespeichert(int,QString)));
-    connect(m_aufnahme, SIGNAL(error(int,QCameraImageCapture::Error,QString)),
-            this, SLOT(aufnahmeFehler(int,QCameraImageCapture::Error,QString)));
-    connect(&m_arbeit, SIGNAL(finished()), this, SLOT(verarbeitet()));
-
-    m_fokusZeit.setSingleShot(true);
-    connect(&m_fokusZeit, SIGNAL(timeout()), this, SLOT(fokusZeitUm()));
-    // The exposure the automatic picks is only readable, not signalled
-    // reliably by camerabin; poll it for the info line.
-    m_belichtungsTakt.setInterval(700);
-    connect(&m_belichtungsTakt, SIGNAL(timeout()), this, SLOT(belichtungLesen()));
+    m_originaleBehalten = s.value(QLatin1String("originaleBehalten"), false).toBool();
 
     QDir().mkpath(fotoOrdner());
-    QDir().mkpath(arbeitsOrdner());
 }
 
 Kamera::~Kamera()
 {
-    m_arbeit.waitForFinished();
-    if (m_kamera)
-        m_kamera->stop();
+    if (m_faden) {
+        m_faden->anhalten();
+        delete m_faden;
+    }
+    QThreadPool::globalInstance()->waitForDone();
 }
 
 QString Kamera::fotoOrdner()
@@ -136,12 +583,6 @@ QString Kamera::basisName()
         + QDateTime::currentDateTime().toString(QLatin1String("yyyyMMdd_HHmmss"));
 }
 
-void Kamera::geometryChanged(const QRectF &neu, const QRectF &alt)
-{
-    m_sucher->setSize(neu.size());
-    QDeclarativeItem::geometryChanged(neu, alt);
-}
-
 // --- settings ---------------------------------------------------------------
 
 void Kamera::setModus(int m)
@@ -150,7 +591,7 @@ void Kamera::setModus(int m)
     if (m == m_modus)
         return;
     m_modus = m;
-    einstellungenAnwenden();
+    einstellungenWeitergeben();
     speichernEinstellungen();
     emit modusChanged();
 }
@@ -161,7 +602,7 @@ void Kamera::setEv(qreal ev)
     if (qFuzzyCompare(ev + 10, m_ev + 10))
         return;
     m_ev = ev;
-    einstellungenAnwenden();
+    einstellungenWeitergeben();
     speichernEinstellungen();
     emit evChanged();
 }
@@ -171,7 +612,7 @@ void Kamera::setZeitNenner(int n)
     if (n == m_zeitNenner)
         return;
     m_zeitNenner = n;
-    einstellungenAnwenden();
+    einstellungenWeitergeben();
     speichernEinstellungen();
     emit zeitNennerChanged();
 }
@@ -182,6 +623,7 @@ void Kamera::setBilderProFoto(int n)
     if (n == m_bilderProFoto)
         return;
     m_bilderProFoto = n;
+    einstellungenWeitergeben();
     speichernEinstellungen();
     emit bilderProFotoChanged();
 }
@@ -191,6 +633,7 @@ void Kamera::setOriginaleBehalten(bool b)
     if (b == m_originaleBehalten)
         return;
     m_originaleBehalten = b;
+    einstellungenWeitergeben();
     speichernEinstellungen();
     emit originaleBehaltenChanged();
 }
@@ -198,11 +641,24 @@ void Kamera::setOriginaleBehalten(bool b)
 void Kamera::speichernEinstellungen()
 {
     QSettings s;
-    s.setValue(QLatin1String(modusSchluessel), m_modus);
+    s.setValue(QLatin1String("modus"), m_modus);
     s.setValue(QLatin1String("ev"), double(m_ev));
     s.setValue(QLatin1String("zeitNenner"), m_zeitNenner);
     s.setValue(QLatin1String("bilderProFoto"), m_bilderProFoto);
     s.setValue(QLatin1String("originaleBehalten"), m_originaleBehalten);
+}
+
+void Kamera::einstellungenWeitergeben()
+{
+    if (!m_faden)
+        return;
+    KameraFaden::Einstellungen e;
+    e.modus = m_modus;
+    e.ev = m_ev;
+    e.zeitNenner = m_zeitNenner;
+    e.bilder = m_bilderProFoto;
+    e.originale = m_originaleBehalten;
+    m_faden->einstellen(e);
 }
 
 void Kamera::setAktiv(bool a)
@@ -214,318 +670,150 @@ void Kamera::setAktiv(bool a)
     // The camera is a shared resource on Harmattan: release it while in the
     // background so the stock camera (or a call) can have it.
     if (a) {
-        m_kamera->start();
-        m_belichtungsTakt.start();
-    } else {
-        m_belichtungsTakt.stop();
-        m_fokusZeit.stop();
-        m_warteAufFokus = m_warteAufBereit = false;
-        if (m_serieOffen > 0) {
-            // a night series cannot continue without the camera
-            m_serieOffen = 0;
-            for (int i = 0; i < m_serieDateien.size(); ++i)
-                QFile::remove(m_serieDateien.at(i));
-            m_serieDateien.clear();
-            setMeldung(QString::fromUtf8("Serie abgebrochen"));
+        if (!m_faden) {
+            m_faden = new KameraFaden(this);
+            einstellungenWeitergeben();
+            m_faden->start();
+            setMeldung(QString::fromUtf8("Kamera startet …"));
         }
-        m_kamera->unlock();
-        m_kamera->stop();
+    } else {
+        if (m_faden) {
+            m_faden->anhalten();
+            delete m_faden;
+            m_faden = 0;
+        }
+        m_laeuft = false;
+        if (m_nimmtAuf) {
+            m_nimmtAuf = false;
+            setMeldung(QString::fromUtf8("Aufnahme abgebrochen"));
+        }
         setFokus(0);
+        update();
     }
     emit aktivChanged();
     emit zustandChanged();
 }
 
-// Scene and exposure per mode. Sport Nacht is the only manual one: a fixed
-// short time against motion blur and the highest ISO, the picture then gets
-// brightened in software.
-void Kamera::einstellungenAnwenden()
+// --- viewfinder -----------------------------------------------------------------
+
+void Kamera::sucherbildAbgeben(const QImage &bild)
 {
-    QCameraExposure *b = m_kamera->exposure();
-    if (!b)
-        return;
-    b->setFlashMode(QCameraExposure::FlashOff);
-    switch (m_modus) {
-    case Sport:
-        b->setExposureMode(QCameraExposure::ExposureSports);
-        b->setAutoIsoSensitivity();
-        b->setAutoShutterSpeed();
-        b->setExposureCompensation(m_ev);
-        break;
-    case SportNacht:
-        b->setExposureMode(QCameraExposure::ExposureManual);
-        b->setManualShutterSpeed(1.0 / qMax(1, m_zeitNenner));
-        b->setManualIsoSensitivity(800);
-        b->setExposureCompensation(0);
-        break;
-    case Nacht:
-        b->setExposureMode(QCameraExposure::ExposureNight);
-        b->setAutoIsoSensitivity();
-        b->setAutoShutterSpeed();
-        b->setExposureCompensation(m_ev);
-        break;
-    default:
-        b->setExposureMode(QCameraExposure::ExposureAuto);
-        b->setAutoIsoSensitivity();
-        b->setAutoShutterSpeed();
-        b->setExposureCompensation(m_ev);
-        break;
+    QMutexLocker l(&m_bildSperre);
+    m_neuesBild = bild;
+    if (!m_bildUnterwegs) {
+        m_bildUnterwegs = true;
+        aufrufen(this, "sucherbildDa");
     }
 }
 
-// Largest still size, preferring 16:9 (3552x2000 on the N9, the full width
-// of the sensor and the shape of the screen).
-void Kamera::aufloesungWaehlen()
+void Kamera::sucherbildDa()
 {
-    if (m_aufloesungGesetzt)
-        return;
-    const QList<QSize> liste = m_aufnahme->supportedResolutions();
-    QSize beste, beste169;
-    for (int i = 0; i < liste.size(); ++i) {
-        const QSize g = liste.at(i);
-        if (g.width() * g.height() > beste.width() * beste.height())
-            beste = g;
-        const bool breit = qAbs(g.width() * 9 - g.height() * 16) < g.width() / 10;
-        if (breit && g.width() * g.height() > beste169.width() * beste169.height())
-            beste169 = g;
+    {
+        QMutexLocker l(&m_bildSperre);
+        m_bild = m_neuesBild;
+        m_neuesBild = QImage();
+        m_bildUnterwegs = false;
     }
-    QImageEncoderSettings e;
-    e.setCodec(QLatin1String("image/jpeg"));
-    e.setQuality(QtMultimediaKit::VeryHighQuality);
-    if (beste169.isValid())
-        e.setResolution(beste169);
-    else if (beste.isValid())
-        e.setResolution(beste);
-    m_aufnahme->setEncodingSettings(e);
-    m_aufloesungGesetzt = true;
+    update();
 }
 
-void Kamera::kameraFehler(QCamera::Error e)
+QRectF Kamera::bildRechteck() const
 {
-    qWarning("nachtkamera: Kamerafehler %d: %s", int(e), qPrintable(m_kamera->errorString()));
-    setMeldung(QString::fromUtf8("Kamerafehler: ") + m_kamera->errorString());
-}
-
-void Kamera::kameraZustand(QCamera::State z)
-{
-    qWarning("nachtkamera: Zustand %d", int(z));
-}
-
-void Kamera::sucherGroesse(const QSizeF &g)
-{
-    qWarning("nachtkamera: Sucherbild %dx%d, Element %dx%d", int(g.width()), int(g.height()),
-             int(m_sucher->size().width()), int(m_sucher->size().height()));
-}
-
-void Kamera::kameraStatus(QCamera::Status s)
-{
-    qWarning("nachtkamera: Status %d", int(s));
-    if (s == QCamera::LoadedStatus || s == QCamera::ActiveStatus) {
-        aufloesungWaehlen();
-        einstellungenAnwenden();
+    // 4:3 frame, as large as fits, centred
+    const qreal w = width(), h = height();
+    qreal bw = w, bh = w * 3 / 4;
+    if (bh > h) {
+        bh = h;
+        bw = h * 4 / 3;
     }
-    if (s == QCamera::ActiveStatus && m_meldung == QString::fromUtf8("Kamera startet …"))
-        setMeldung(QString());
-    else if (s == QCamera::StartingStatus)
-        setMeldung(QString::fromUtf8("Kamera startet …"));
-    emit zustandChanged();
+    return QRectF((w - bw) / 2, (h - bh) / 2, bw, bh);
+}
+
+void Kamera::paint(QPainter *maler, const QStyleOptionGraphicsItem *, QWidget *)
+{
+    maler->fillRect(boundingRect(), Qt::black);
+    if (!m_bild.isNull() && m_aktiv)
+        maler->drawImage(bildRechteck(), m_bild);
 }
 
 // --- capture ----------------------------------------------------------------
 
 bool Kamera::bereit() const
 {
-    return m_aktiv && !beschaeftigt() && m_kamera->status() == QCamera::ActiveStatus;
-}
-
-void Kamera::bereitGeaendert(bool bereit)
-{
-    if (bereit && m_warteAufBereit) {
-        m_warteAufBereit = false;
-        naechstesBild();
-    }
-    emit zustandChanged();
+    return m_aktiv && m_laeuft && !beschaeftigt();
 }
 
 void Kamera::ausloesen()
 {
     if (!bereit())
         return;
-    m_serieModus = m_modus;
-    m_serieName = basisName();
-    m_serieDateien.clear();
-    m_serieOffen = m_modus == Nacht ? m_bilderProFoto : 1;
+    m_nimmtAuf = true;
+    if (m_modus == Nacht && m_fokus != 2)
+        setMeldung(QString::fromUtf8("Stellt scharf …"));
     emit zustandChanged();
-
-    // The sport modes fire at once (the train does not wait for the
-    // autofocus); the still modes focus first, unless already sharp.
-    if ((m_modus == Auto || m_modus == Nacht) && m_fokus != 2) {
-        m_warteAufFokus = true;
-        setFokus(1);
-        m_kamera->searchAndLock(QCamera::LockFocus);
-        m_fokusZeit.start(2500);  // in the dark the AF may never report
-        if (m_modus == Nacht)
-            setMeldung(QString::fromUtf8("Stellt scharf …"));
-        return;
-    }
-    naechstesBild();
+    m_faden->ausloesen(basisName());
 }
 
-void Kamera::fokussieren(qreal, qreal)
+void Kamera::fokussieren(qreal x, qreal y)
 {
-    // camerabin on the N9 only offers plain autofocus of the centre; a tap
-    // anywhere starts it.
-    if (!m_aktiv || m_serieOffen > 0)
+    if (!m_aktiv || !m_faden || beschaeftigt())
         return;
-    setFokus(1);
-    m_kamera->unlock();
-    m_kamera->searchAndLock(QCamera::LockFocus);
-    m_fokusZeit.start(2500);
+    const QRectF r = bildRechteck();
+    if (!r.contains(x, y))
+        return;
+    m_faden->fokussieren(float((x - r.left()) / r.width()), float((y - r.top()) / r.height()));
 }
 
-void Kamera::sperreGeaendert(QCamera::LockStatus s, QCamera::LockChangeReason r)
+void Kamera::kameraLaeuft()
 {
-    if (s == QCamera::Locked) {
-        setFokus(2);
-    } else if (s == QCamera::Unlocked && r == QCamera::LockFailed) {
-        setFokus(3);
-    } else if (s == QCamera::Searching) {
-        setFokus(1);
-        return;
-    } else {
-        return;
-    }
-    m_fokusZeit.stop();
-    if (m_warteAufFokus) {
-        m_warteAufFokus = false;
-        naechstesBild();
-    }
-}
-
-void Kamera::fokusZeitUm()
-{
-    if (m_fokus == 1)
-        setFokus(3);
-    if (m_warteAufFokus) {
-        m_warteAufFokus = false;
-        naechstesBild();
-    }
-}
-
-void Kamera::naechstesBild()
-{
-    if (m_serieOffen <= 0)
-        return;
-    QString datei;
-    if (m_serieModus == Auto || m_serieModus == Sport) {
-        datei = fotoOrdner() + QLatin1Char('/') + m_serieName + QLatin1String(".jpg");
-    } else {
-        datei = arbeitsOrdner() + QLatin1Char('/') + m_serieName
-            + QString::fromLatin1("_%1.jpg").arg(m_serieDateien.size() + 1);
-    }
-    if (m_serieModus == Nacht) {
-        setMeldung(QString::fromUtf8("Stillhalten … %1/%2")
-                   .arg(m_serieDateien.size() + 1).arg(m_bilderProFoto));
-    }
-    m_aufnahme->capture(datei);
-}
-
-void Kamera::gespeichert(int, const QString &datei)
-{
-    if (m_serieOffen <= 0)
-        return;
-    m_serieDateien << datei;
-    --m_serieOffen;
-    if (m_serieOffen > 0) {
-        // next frame of the night series as soon as the camera is ready
-        if (m_aufnahme->isReadyForCapture())
-            naechstesBild();
-        else
-            m_warteAufBereit = true;  // bereitGeaendert() continues
-        return;
-    }
-    serieFertig();
-}
-
-void Kamera::serieFertig()
-{
-    m_kamera->unlock();
-    setFokus(0);
-    if (m_serieModus == Auto || m_serieModus == Sport) {
-        m_letztesBild = m_serieDateien.value(0);
-        emit letztesBildChanged();
+    m_laeuft = true;
+    if (m_meldung == QString::fromUtf8("Kamera startet …"))
         setMeldung(QString());
-        emit zustandChanged();
-        return;
-    }
-    Arbeit a;
-    a.modus = m_serieModus;
-    a.dateien = m_serieDateien;
-    a.ziel = fotoOrdner() + QLatin1Char('/') + m_serieName + QLatin1String(".jpg");
-    a.roh = m_originaleBehalten
-        ? fotoOrdner() + QLatin1Char('/') + m_serieName + QLatin1String("_roh.jpg")
-        : QString();
-    m_serieDateien.clear();
-    m_arbeitet = true;
-    setMeldung(m_serieModus == Nacht ? QString::fromUtf8("Bilder werden übereinandergelegt …")
-                                     : QString::fromUtf8("Wird aufgehellt …"));
     emit zustandChanged();
-    m_arbeit.setFuture(QtConcurrent::run(verarbeiten, a));
 }
 
-void Kamera::verarbeitet()
+void Kamera::belichtungMeldung(const QString &text)
+{
+    if (text == m_belichtung)
+        return;
+    m_belichtung = text;
+    emit belichtungChanged();
+}
+
+void Kamera::fokusMeldung(int f)
+{
+    setFokus(f);
+}
+
+void Kamera::statusMeldung(const QString &text)
+{
+    setMeldung(text);
+}
+
+void Kamera::aufnahmeFertig(bool ok)
+{
+    m_nimmtAuf = false;
+    if (ok) {
+        m_arbeitet = true;
+        setMeldung(m_modus == Nacht ? QString::fromUtf8("Bilder werden übereinandergelegt …")
+                                    : QString::fromUtf8("Wird gespeichert …"));
+    } else {
+        setMeldung(QString::fromUtf8("Aufnahme fehlgeschlagen"));
+    }
+    emit zustandChanged();
+}
+
+void Kamera::verarbeitet(const QString &ergebnis)
 {
     m_arbeitet = false;
-    const QString r = m_arbeit.result();
-    if (r.startsWith(QLatin1Char('!'))) {
-        setMeldung(r.mid(1));
+    if (ergebnis.startsWith(QLatin1Char('!'))) {
+        setMeldung(ergebnis.mid(1));
     } else {
-        m_letztesBild = r;
+        m_letztesBild = ergebnis;
         emit letztesBildChanged();
         setMeldung(QString());
     }
     emit zustandChanged();
-}
-
-void Kamera::aufnahmeFehler(int, QCameraImageCapture::Error, const QString &text)
-{
-    m_warteAufFokus = m_warteAufBereit = false;
-    if (m_serieOffen > 0) {
-        m_serieOffen = 0;
-        for (int i = 0; i < m_serieDateien.size(); ++i)
-            QFile::remove(m_serieDateien.at(i));
-        m_serieDateien.clear();
-    }
-    m_kamera->unlock();
-    setFokus(0);
-    setMeldung(QString::fromUtf8("Aufnahme fehlgeschlagen: ") + text);
-    emit zustandChanged();
-}
-
-// --- info -------------------------------------------------------------------
-
-void Kamera::belichtungLesen()
-{
-    qWarning("nachtkamera: (Abfrage) Zustand %d Status %d", int(m_kamera->state()), int(m_kamera->status()));
-    QCameraExposure *b = m_kamera->exposure();
-    if (!b || m_kamera->status() != QCamera::ActiveStatus)
-        return;
-    const qreal t = b->shutterSpeed();
-    QString text;
-    if (t > 0) {
-        if (t >= 0.5)
-            text = QString::number(t, 'f', 1) + QLatin1String(" s");
-        else
-            text = QLatin1String("1/") + QString::number(qRound(1.0 / t)) + QLatin1String(" s");
-    }
-    const int iso = b->isoSensitivity();
-    if (iso > 0)
-        text += (text.isEmpty() ? QString() : QLatin1String("  ")) + QLatin1String("ISO ")
-            + QString::number(iso);
-    if (text != m_belichtung) {
-        m_belichtung = text;
-        emit belichtungChanged();
-    }
 }
 
 void Kamera::setMeldung(const QString &m)
