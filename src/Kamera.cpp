@@ -10,10 +10,12 @@
 #include <QSettings>
 #include <QThread>
 #include <QThreadPool>
+#include <QTime>
 #include <QtConcurrentRun>
 
 #include <cmath>
 #include <vector>
+#include <unistd.h>
 
 namespace {
 
@@ -116,6 +118,8 @@ struct Arbeit {
 
 void fertigstellen(Arbeit a)
 {
+    QTime uhr;
+    uhr.start();
     QString ergebnis;
     QImage aus;
     if (a.entwickeln) {
@@ -138,6 +142,7 @@ void fertigstellen(Arbeit a)
         ergebnis = a.ziel;
     if (a.roh.valid() && !ergebnis.startsWith(QLatin1Char('!')))
         FCam::saveDNG(a.roh, std::string(a.rohZiel.toLocal8Bit().constData()));
+    qWarning("nachtkamera: verarbeitet in %d ms: %s", uhr.elapsed(), qPrintable(ergebnis));
     aufrufen(a.kamera, "verarbeitet", ergebnis);
 }
 
@@ -165,15 +170,12 @@ public:
           m_afLaeuft(false), m_afDannAusloesen(false), m_afSchritt(0), m_afWarten(0),
           m_afX0(0), m_afY0(0), m_afX1(0), m_afY1(0), m_fokusStand(0) {}
 
-    // Stops the thread and waits for it: at most one frame (or the picture
-    // being taken).
-    void anhalten()
+    // Asks the thread to stop; it ends within ~50 ms, or after the frame it
+    // is processing. Never waits (the GUI must not hang on the camera).
+    void anhaltenAnfordern()
     {
-        {
-            QMutexLocker l(&m_sperre);
-            m_halt = true;
-        }
-        wait();
+        QMutexLocker l(&m_sperre);
+        m_halt = true;
     }
 
     void einstellen(const Einstellungen &e)
@@ -211,6 +213,26 @@ private:
     void fokusStarten(float fx, float fy);
     void fokusSchritt(const FCam::Frame &f);
     void aufnehmen(const Einstellungen &e, const QString &name);
+    bool haltGewuenscht()
+    {
+        QMutexLocker l(&m_sperre);
+        return m_halt;
+    }
+    // Next frame, polling so a stop request or a lost frame cannot block
+    // the thread forever. Invalid frame on timeout or stop.
+    FCam::Frame warteAufBild(int ms)
+    {
+        FCam::Sensor *s = m_sensor;
+        QTime uhr;
+        uhr.start();
+        for (;;) {
+            if (s->framesPending() > 0)
+                return s->getFrame();
+            if (haltGewuenscht() || uhr.elapsed() > ms)
+                return FCam::Frame();
+            usleep(10000);
+        }
+    }
 
     Kamera *m_kamera;
     FCam::N9::Sensor *m_sensor;
@@ -340,8 +362,15 @@ void KameraFaden::run()
             }
         }
 
-        FCam::Frame f = s->getFrame();
-        if (!f.valid() || f.image().type() != FCam::UYVY || !f.image().valid())
+        FCam::Frame f = warteAufBild(3000);
+        if (!f.valid()) {
+            if (!haltGewuenscht()) {
+                qWarning("nachtkamera: kein Sucherbild seit 3 s, neu anfordern");
+                s->stream(m_sucher);
+            }
+            continue;
+        }
+        if (f.image().type() != FCam::UYVY || !f.image().valid())
             continue;
 
         // Exposure stays fixed while the autofocus sweeps, or the sharpness
@@ -391,9 +420,18 @@ void KameraFaden::run()
     }
 
     s->stopStreaming();
-    for (int i = 0; i < 8 && (s->shotsPending() > 0 || s->framesPending() > 0); ++i)
-        s->getFrame();
+    {
+        QTime uhr;
+        uhr.start();
+        while ((s->shotsPending() > 0 || s->framesPending() > 0) && uhr.elapsed() < 3000) {
+            if (s->framesPending() > 0)
+                s->getFrame();
+            else
+                usleep(10000);
+        }
+    }
     s->stop();
+    qWarning("nachtkamera: Kamera angehalten");
     delete m_linse;
     delete m_sensor;
     m_linse = 0;
@@ -499,10 +537,16 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     a.rohZiel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String("_roh.dng");
     Bildarbeit::Stapler stapler;
     int bekommen = 0, uebersprungen = 0;
+    QTime uhr;
+    uhr.start();
     while (bekommen < p.bilder) {
-        FCam::Frame f = s->getFrame();
-        if (!f.valid())
+        // first frame: pipeline switch to full resolution as well
+        FCam::Frame f = warteAufBild(shot.frameTime / 1000 + (bekommen == 0 ? 6000 : 3000));
+        if (!f.valid()) {
+            qWarning("nachtkamera: Bild %d kam nicht (%s)", bekommen + 1,
+                     haltGewuenscht() ? "abgebrochen" : "Zeitüberschreitung");
             break;
+        }
         const FCam::Image img = f.image();
         // viewfinder frames still in the pipeline come out first
         if (img.type() != FCam::RAW || int(img.width()) != gross.width || !img.valid()) {
@@ -511,8 +555,8 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
             continue;
         }
         ++bekommen;
-        qWarning("nachtkamera: Bild %d: %d us (gewollt %d), Gain %.2f", bekommen, f.exposure(),
-                 p.zeit, f.gain());
+        qWarning("nachtkamera: Bild %d nach %d ms: %d us (gewollt %d), Gain %.2f", bekommen,
+                 uhr.elapsed(), f.exposure(), p.zeit, f.gain());
         if (bekommen == 1 && e.originale)
             a.roh = f;
         if (p.entwickeln) {
@@ -529,6 +573,7 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
         } else {
             a.bild = f;
         }
+        qWarning("nachtkamera: Bild %d verarbeitet nach %d ms", bekommen, uhr.elapsed());
         if (bekommen < p.bilder)
             aufrufen(m_kamera, "statusMeldung", QString::fromUtf8("Stillhalten … %1/%2")
                      .arg(bekommen + 1).arg(p.bilder));
@@ -536,7 +581,14 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     if (p.bilder > 1 && stapler.bilder() > 0)
         stapler.ergebnis(a.ebenen);
 
-    const bool ok = bekommen > 0 && (p.entwickeln ? !a.ebenen.leer() : a.bild.valid());
+    // frames still queued (stopped early): out of the pipeline
+    while (s->shotsPending() > 0 || s->framesPending() > 0) {
+        FCam::Frame rest = warteAufBild(shot.frameTime / 1000 + 2000);
+        if (!rest.valid())
+            break;
+    }
+    const bool ok = bekommen > 0 && !haltGewuenscht()
+        && (p.entwickeln ? !a.ebenen.leer() : a.bild.valid());
     aufrufen(m_kamera, "aufnahmeFertig", ok);
     if (ok)
         QtConcurrent::run(fertigstellen, a);
@@ -545,7 +597,7 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
 // --- item -------------------------------------------------------------------------
 
 Kamera::Kamera(QDeclarativeItem *parent)
-    : QDeclarativeItem(parent), m_faden(0),
+    : QDeclarativeItem(parent), m_faden(0), m_alterFaden(0),
       m_modus(Auto), m_ev(0), m_zeitNenner(60), m_bilderProFoto(5),
       m_originaleBehalten(false), m_aktiv(false),
       m_laeuft(false), m_nimmtAuf(false), m_arbeitet(false), m_bildUnterwegs(false),
@@ -565,9 +617,13 @@ Kamera::Kamera(QDeclarativeItem *parent)
 
 Kamera::~Kamera()
 {
-    if (m_faden) {
-        m_faden->anhalten();
-        delete m_faden;
+    KameraFaden *f[2] = { m_faden, m_alterFaden };
+    for (int i = 0; i < 2; ++i) {
+        if (f[i]) {
+            f[i]->anhaltenAnfordern();
+            f[i]->wait(10000);
+            delete f[i];
+        }
     }
     QThreadPool::globalInstance()->waitForDone();
 }
@@ -670,16 +726,12 @@ void Kamera::setAktiv(bool a)
     // The camera is a shared resource on Harmattan: release it while in the
     // background so the stock camera (or a call) can have it.
     if (a) {
-        if (!m_faden) {
-            m_faden = new KameraFaden(this);
-            einstellungenWeitergeben();
-            m_faden->start();
-            setMeldung(QString::fromUtf8("Kamera startet …"));
-        }
+        fadenStarten();
     } else {
         if (m_faden) {
-            m_faden->anhalten();
-            delete m_faden;
+            // let it finish on its own; fadenFertig() cleans up
+            m_faden->anhaltenAnfordern();
+            m_alterFaden = m_faden;
             m_faden = 0;
         }
         m_laeuft = false;
@@ -692,6 +744,37 @@ void Kamera::setAktiv(bool a)
     }
     emit aktivChanged();
     emit zustandChanged();
+}
+
+void Kamera::fadenStarten()
+{
+    if (m_faden || !m_aktiv)
+        return;
+    setMeldung(QString::fromUtf8("Kamera startet …"));
+    // the old thread still releases the sensor: start when it is done
+    if (m_alterFaden)
+        return;
+    m_faden = new KameraFaden(this);
+    connect(m_faden, SIGNAL(finished()), this, SLOT(fadenFertig()), Qt::QueuedConnection);
+    einstellungenWeitergeben();
+    m_faden->start();
+}
+
+void Kamera::fadenFertig()
+{
+    if (m_alterFaden && m_alterFaden->isFinished()) {
+        delete m_alterFaden;
+        m_alterFaden = 0;
+    }
+    if (m_faden && m_faden->isFinished()) {
+        // ended by itself: the camera could not be started
+        delete m_faden;
+        m_faden = 0;
+        m_laeuft = false;
+        emit zustandChanged();
+        return;
+    }
+    fadenStarten();
 }
 
 // --- viewfinder -----------------------------------------------------------------
@@ -792,6 +875,8 @@ void Kamera::statusMeldung(const QString &text)
 
 void Kamera::aufnahmeFertig(bool ok)
 {
+    if (!m_nimmtAuf)    // a stopped thread reporting late
+        return;
     m_nimmtAuf = false;
     if (ok) {
         m_arbeitet = true;

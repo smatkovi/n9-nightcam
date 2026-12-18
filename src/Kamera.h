@@ -85,6 +85,7 @@ public slots:
     void kameraLaeuft();
     void aufnahmeFertig(bool ok);
     void verarbeitet(const QString &ergebnis);
+    void fadenFertig();
 
 signals:
     void modusChanged();
@@ -100,12 +101,14 @@ signals:
 
 private:
     void einstellungenWeitergeben();
+    void fadenStarten();
     void setMeldung(const QString &m);
     void setFokus(int f);
     void speichernEinstellungen();
     QRectF bildRechteck() const;
 
     KameraFaden *m_faden;
+    KameraFaden *m_alterFaden;  // stopping, still releasing the sensor
 
     int m_modus;
     qreal m_ev;
