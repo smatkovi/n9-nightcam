@@ -10,6 +10,11 @@
 #include <cstdio>
 #include <csignal>
 #include <unistd.h>
+#include <dirent.h>
+#include <errno.h>
+#include <sched.h>
+#include <string.h>
+#include <sys/resource.h>
 #include <cstdlib>
 #include <string>
 
@@ -49,6 +54,40 @@ static void drainEvents()
                 e.description.c_str());
 }
 
+// FCam's daemon threads call themselves "fcam-realtime" and spin until they
+// run SCHED_FIFO. Normally the policy framework promotes them (syspart rule);
+// report their state and try to promote them ourselves.
+static void realtimeThreads()
+{
+    struct rlimit rl;
+    getrlimit(RLIMIT_RTPRIO, &rl);
+    fprintf(stderr, "RLIMIT_RTPRIO cur %ld max %ld\n", (long)rl.rlim_cur, (long)rl.rlim_max);
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char path[64], comm[32] = "";
+        snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
+        fclose(f);
+        int tid = atoi(e->d_name);
+        int pol = sched_getscheduler(tid);
+        if (strcmp(comm, "fcam-realtime") == 0 && pol != SCHED_FIFO) {
+            struct sched_param sp;
+            sp.sched_priority = 1;
+            int r = sched_setscheduler(tid, SCHED_FIFO, &sp);
+            fprintf(stderr, "thread %d %s: policy %d -> SCHED_FIFO %s\n", tid, comm, pol,
+                    r == 0 ? "ok" : strerror(errno));
+        } else {
+            fprintf(stderr, "thread %d %s: policy %d\n", tid, comm, pol);
+        }
+    }
+    closedir(d);
+}
+
 static void report(const char *what, const FCam::Frame &f)
 {
     FCam::Image img = f.image();
@@ -85,6 +124,8 @@ int main(int argc, char **argv)
     alarm(0);
     fprintf(stderr, "initialize -> %d\n", rc);
     drainEvents();
+    usleep(300000);
+    realtimeThreads();
     if (rc != 0)
         return 1;
 

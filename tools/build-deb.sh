@@ -16,6 +16,12 @@ mkdir -p "$STAGE/opt/nachtkamera/bin" "$STAGE/opt/nachtkamera/qml" \
          "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/80x80/apps" "$STAGE/DEBIAN"
 cp build/nachtkamera "$STAGE/opt/nachtkamera/bin/"
 chmod 755 "$STAGE/opt/nachtkamera/bin/nachtkamera"
+if [ -x build/fcamtest ]; then
+    cp build/fcamtest "$STAGE/opt/nachtkamera/bin/"
+    chmod 755 "$STAGE/opt/nachtkamera/bin/fcamtest"
+fi
+mkdir -p "$STAGE/usr/share/policy/etc/syspart.conf.d"
+cp packaging/nachtkamera.syspart.conf "$STAGE/usr/share/policy/etc/syspart.conf.d/nachtkamera.conf"
 cp qml/*.qml "$STAGE/opt/nachtkamera/qml/"
 cp packaging/nachtkamera.desktop "$STAGE/usr/share/applications/"
 cp icons/icon-80.png "$STAGE/usr/share/icons/hicolor/80x80/apps/nachtkamera.png"
