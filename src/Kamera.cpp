@@ -25,6 +25,9 @@ const int HAND_MAX_ZEIT = 66000;            // Auto: longest exposure held by ha
 const int SPORT_MAX_ZEIT = 4000;            // Sport: 1/250 s
 const int NACHT_MAX_ZEIT = 1000000;         // Nacht: 1 s per frame, phone put down
 const int NACHT_HAND_MAX_ZEIT = 125000;     // Nacht by hand: 1/8 s per frame
+const int TAG_ZEIT = 33333;                 // Tag: gain 1 up to 1/30 s,
+const float TAG_GAIN = 4.0f;                //   then gain up to 4,
+const int TAG_MAX_ZEIT = 66667;             //   then up to 1/15 s, then more gain
 const int SCHAERFE_B = 16, SCHAERFE_H = 12; // sharpness map cells
 
 void aufrufen(QObject *ziel, const char *methode)
@@ -123,6 +126,7 @@ struct Arbeit {
     int modus;
     double ev;                  // exposure compensation, also for the raw development
     bool entwickeln;            // raw path (dark): planes -> Bildarbeit::entwickeln
+    bool entrauschen;           // normal path: FCam denoise (off at low gain: it blurs)
     FCam::Frame bild;           // normal path: demosaic this frame
     Bildarbeit::Ebenen ebenen;  // raw path
     FCam::Frame roh;            // keep as DNG (invalid = no)
@@ -147,7 +151,7 @@ void fertigstellen(Arbeit a)
             aus = Bildarbeit::entwickeln(a.ebenen, 12, 1, qBound(0.08, 0.40 * k, 0.6), 0.7);
         a.ebenen = Bildarbeit::Ebenen();
     } else if (a.bild.valid()) {
-        FCam::Image rgb = FCam::demosaic(a.bild, 50.0f, true, 0, 2.2f);
+        FCam::Image rgb = FCam::demosaic(a.bild, 50.0f, a.entrauschen, 0, 2.2f);
         a.bild = FCam::Frame();
         if (rgb.valid())
             aus = rgbBild(rgb);
@@ -180,8 +184,10 @@ public:
         int bilder;
         bool originale;
         bool hand;
+        int zeitManuell;        // µs, 0 = automatic (Tag, Auto, Nacht)
         Einstellungen()
-            : modus(0), ev(0), zeitNenner(60), bilder(5), originale(false), hand(false) {}
+            : modus(0), ev(0), zeitNenner(60), bilder(5), originale(false), hand(false),
+              zeitManuell(0) {}
     };
 
     explicit KameraFaden(Kamera *k)
@@ -298,6 +304,22 @@ KameraFaden::Plan KameraFaden::planen(const Einstellungen &e) const
         grenze = e.hand ? NACHT_HAND_MAX_ZEIT : NACHT_MAX_ZEIT;
     p.zeit = int(qBound(double(s->minExposure()), gesamt, double(grenze)));
     p.gain = float(qBound(1.0, gesamt / p.zeit, double(maxGain)));
+    if (e.modus == Kamera::Tag) {
+        // lowest noise first, but not so long that the hand blurs it
+        p.zeit = int(qBound(double(s->minExposure()), gesamt, double(TAG_ZEIT)));
+        p.gain = float(gesamt / p.zeit);
+        if (p.gain > TAG_GAIN) {
+            p.zeit = int(qMin(gesamt / TAG_GAIN, double(TAG_MAX_ZEIT)));
+            p.gain = float(gesamt / p.zeit);
+        }
+        p.gain = qBound(1.0f, p.gain, maxGain);
+    }
+    const bool manuell = e.zeitManuell > 0
+        && (e.modus == Kamera::Auto || e.modus == Kamera::Tag || e.modus == Kamera::Nacht);
+    if (manuell) {
+        p.zeit = qBound(s->minExposure(), e.zeitManuell, s->maxExposure());
+        p.gain = float(qBound(1.0, gesamt / p.zeit, double(maxGain)));
+    }
     if (e.modus == Kamera::Nacht) {
         p.bilder = qBound(1, e.bilder, 12);
         p.entwickeln = true;
@@ -375,7 +397,8 @@ void KameraFaden::run()
         if (ausloesen) {
             // The still modes focus first, unless already sharp; the sport
             // modes fire at once (the train does not wait).
-            const bool scharfStellen = (e.modus == Kamera::Auto || e.modus == Kamera::Nacht)
+            const bool scharfStellen = (e.modus == Kamera::Auto || e.modus == Kamera::Nacht
+                                        || e.modus == Kamera::Tag)
                 && m_fokusStand != 2;
             // In the dark the sharpness map is mostly noise and the sweep
             // lands anywhere (night pictures came out with lights as discs):
@@ -579,6 +602,7 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     a.modus = e.modus;
     a.ev = e.modus == Kamera::SportNacht ? 0.0 : e.ev;
     a.entwickeln = p.entwickeln;
+    a.entrauschen = p.gain > 2.0f;
     a.ziel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String(".jpg");
     a.rohZiel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String("_roh.dng");
     Bildarbeit::Stapler stapler;
@@ -646,19 +670,20 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
 Kamera::Kamera(QDeclarativeItem *parent)
     : QDeclarativeItem(parent), m_faden(0), m_alterFaden(0),
       m_modus(Auto), m_ev(0), m_zeitNenner(60), m_bilderProFoto(5),
-      m_originaleBehalten(false), m_ausDerHand(false), m_aktiv(false),
+      m_originaleBehalten(false), m_ausDerHand(false), m_zeitManuell(0), m_aktiv(false),
       m_laeuft(false), m_nimmtAuf(false), m_arbeitet(false), m_bildUnterwegs(false),
       m_fokus(0)
 {
     setFlag(QGraphicsItem::ItemHasNoContents, false);
 
     QSettings s;
-    m_modus = qBound(0, s.value(QLatin1String("modus"), int(Auto)).toInt(), 3);
+    m_modus = qBound(0, s.value(QLatin1String("modus"), int(Auto)).toInt(), 4);
     m_ev = qBound(-2.0, s.value(QLatin1String("ev"), 0.0).toDouble(), 2.0);
     m_zeitNenner = s.value(QLatin1String("zeitNenner"), 60).toInt();
     m_bilderProFoto = s.value(QLatin1String("bilderProFoto"), 5).toInt();
     m_originaleBehalten = s.value(QLatin1String("originaleBehalten"), false).toBool();
     m_ausDerHand = s.value(QLatin1String("ausDerHand"), false).toBool();
+    m_zeitManuell = qMax(0, s.value(QLatin1String("zeitManuell"), 0).toInt());
 
     QDir().mkpath(fotoOrdner());
 }
@@ -691,7 +716,7 @@ QString Kamera::basisName()
 
 void Kamera::setModus(int m)
 {
-    m = qBound(0, m, 3);
+    m = qBound(0, m, 4);
     if (m == m_modus)
         return;
     m_modus = m;
@@ -752,6 +777,17 @@ void Kamera::setAusDerHand(bool b)
     emit ausDerHandChanged();
 }
 
+void Kamera::setZeitManuell(int us)
+{
+    us = us <= 0 ? 0 : qBound(100, us, 1000000);
+    if (us == m_zeitManuell)
+        return;
+    m_zeitManuell = us;
+    einstellungenWeitergeben();
+    speichernEinstellungen();
+    emit zeitManuellChanged();
+}
+
 void Kamera::speichernEinstellungen()
 {
     QSettings s;
@@ -761,6 +797,7 @@ void Kamera::speichernEinstellungen()
     s.setValue(QLatin1String("bilderProFoto"), m_bilderProFoto);
     s.setValue(QLatin1String("originaleBehalten"), m_originaleBehalten);
     s.setValue(QLatin1String("ausDerHand"), m_ausDerHand);
+    s.setValue(QLatin1String("zeitManuell"), m_zeitManuell);
 }
 
 void Kamera::einstellungenWeitergeben()
@@ -774,6 +811,7 @@ void Kamera::einstellungenWeitergeben()
     e.bilder = m_bilderProFoto;
     e.originale = m_originaleBehalten;
     e.hand = m_ausDerHand;
+    e.zeitManuell = m_zeitManuell;
     m_faden->einstellen(e);
 }
 

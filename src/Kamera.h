@@ -16,7 +16,7 @@ class Kamera : public QDeclarativeItem
 {
     Q_OBJECT
     Q_ENUMS(Modus)
-    // 0 Auto, 1 Sport, 2 Sport Nacht, 3 Nacht (see enum Modus)
+    // 0 Auto, 1 Sport, 2 Sport Nacht, 3 Nacht, 4 Tag (see enum Modus)
     Q_PROPERTY(int modus READ modus WRITE setModus NOTIFY modusChanged)
     // exposure compensation in EV, -2..+2 (Auto, Sport, Nacht)
     Q_PROPERTY(qreal ev READ ev WRITE setEv NOTIFY evChanged)
@@ -28,6 +28,9 @@ class Kamera : public QDeclarativeItem
     Q_PROPERTY(bool originaleBehalten READ originaleBehalten WRITE setOriginaleBehalten NOTIFY originaleBehaltenChanged)
     // Nacht held by hand: short frames (at most 1/8 s), else up to 1 s each
     Q_PROPERTY(bool ausDerHand READ ausDerHand WRITE setAusDerHand NOTIFY ausDerHandChanged)
+    // fixed exposure time in µs for Tag, Auto and Nacht; 0 = automatic.
+    // The gain follows (and EV with it).
+    Q_PROPERTY(int zeitManuell READ zeitManuell WRITE setZeitManuell NOTIFY zeitManuellChanged)
     Q_PROPERTY(bool aktiv READ aktiv WRITE setAktiv NOTIFY aktivChanged)
 
     Q_PROPERTY(bool bereit READ bereit NOTIFY zustandChanged)        // shutter usable
@@ -38,7 +41,7 @@ class Kamera : public QDeclarativeItem
     Q_PROPERTY(int fokus READ fokus NOTIFY fokusChanged)  // 0 none, 1 searching, 2 sharp, 3 failed
 
 public:
-    enum Modus { Auto = 0, Sport = 1, SportNacht = 2, Nacht = 3 };
+    enum Modus { Auto = 0, Sport = 1, SportNacht = 2, Nacht = 3, Tag = 4 };
 
     explicit Kamera(QDeclarativeItem *parent = 0);
     ~Kamera();
@@ -54,6 +57,8 @@ public:
     bool originaleBehalten() const { return m_originaleBehalten; }
     void setOriginaleBehalten(bool b);
     bool ausDerHand() const { return m_ausDerHand; }
+    int zeitManuell() const { return m_zeitManuell; }
+    void setZeitManuell(int us);
     void setAusDerHand(bool b);
     bool aktiv() const { return m_aktiv; }
     void setAktiv(bool a);
@@ -98,6 +103,7 @@ signals:
     void bilderProFotoChanged();
     void originaleBehaltenChanged();
     void ausDerHandChanged();
+    void zeitManuellChanged();
     void aktivChanged();
     void zustandChanged();
     void belichtungChanged();
@@ -121,6 +127,7 @@ private:
     int m_bilderProFoto;
     bool m_originaleBehalten;
     bool m_ausDerHand;
+    int m_zeitManuell;
     bool m_aktiv;
 
     bool m_laeuft;      // viewfinder frames are coming

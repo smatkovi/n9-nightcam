@@ -10,14 +10,24 @@ Rectangle {
     height: 480
     color: "black"
 
-    property variant modusNamen: ["Auto", "Sport", "Sport\nNacht", "Nacht"]
+    property variant modusNamen: ["Auto", "Sport", "Sport\nNacht", "Nacht", "Tag"]
+    // order of the mode buttons (values of Kamera.modus)
+    property variant modusReihe: [4, 0, 1, 2, 3]
+    property bool zeitWaehlbar: kam.modus == 0 || kam.modus == 3 || kam.modus == 4
+    property variant zeiten: [0, 1000, 2000, 4000, 8000, 16667, 33333, 66667, 125000, 250000, 500000, 1000000]
+    function zeitName(us) {
+        if (us <= 0) return "Auto"
+        if (us >= 450000) return (us / 1e6).toFixed(1).replace(".", ",") + " s"
+        return "1/" + Math.round(1e6 / us)
+    }
     property variant modusHilfe: [
         "Automatik",
         "Kurze Belichtung für Bewegtes, z. B. aus dem Zug",
         "1/" + kam.zeitNenner + " s, danach aufgehellt und entrauscht",
         kam.bilderProFoto + " Bilder werden übereinandergelegt. "
             + (kam.ausDerHand ? "Aus der Hand: kurze Einzelbilder, möglichst ruhig halten."
-                              : "Handy ruhig auflegen.")
+                              : "Handy ruhig auflegen."),
+        "Tageslicht: geringste Verstärkung, volle Auflösung, Rauschfilter nur bei Bedarf"
     ]
 
     Kamera {
@@ -94,28 +104,29 @@ Rectangle {
     // --- left: modes ----------------------------------------------------
     Column {
         anchors { left: parent.left; leftMargin: 10; verticalCenter: parent.verticalCenter }
-        spacing: 10
+        spacing: 8
         Repeater {
-            model: 4
+            model: modusReihe
             Rectangle {
+                property int modus: modelData
                 width: 104
-                height: 76
+                height: 66
                 radius: 12
-                color: kam.modus == index ? "#e6e8412f" : "#99000000"
+                color: kam.modus == modus ? "#e6e8412f" : "#99000000"
                 border.width: 2
-                border.color: kam.modus == index ? "white" : "#80ffffff"
+                border.color: kam.modus == modus ? "white" : "#80ffffff"
                 Text {
                     anchors.centerIn: parent
                     horizontalAlignment: Text.AlignHCenter
-                    text: modusNamen[index]
+                    text: modusNamen[modus]
                     color: "white"
                     font.pixelSize: 21
-                    font.bold: kam.modus == index
+                    font.bold: kam.modus == modus
                 }
                 MouseArea {
                     anchors.fill: parent
                     enabled: !kam.beschaeftigt
-                    onClicked: { kam.modus = index; hilfeTimer.restart() }
+                    onClicked: { kam.modus = modus; hilfeTimer.restart() }
                 }
             }
         }
@@ -184,24 +195,60 @@ Rectangle {
         }
     }
 
+    // manual exposure time (Tag, Auto, Nacht), under the shutter
+    Chip {
+        anchors { right: parent.right; rightMargin: 14; bottom: parent.bottom; bottomMargin: 12 }
+        visible: zeitWaehlbar
+        breite: 104
+        text: zeitName(kam.zeitManuell)
+        gewaehlt: kam.zeitManuell > 0
+        onGeklickt: if (!kam.beschaeftigt) zeitWahl.open()
+    }
+    Text {
+        anchors { right: parent.right; rightMargin: 14; bottom: parent.bottom; bottomMargin: 66 }
+        width: 104
+        horizontalAlignment: Text.AlignHCenter
+        visible: zeitWaehlbar
+        text: "Zeit"
+        color: "white"; font.pixelSize: 18
+        style: Text.Outline; styleColor: "black"
+    }
+    ListModel { id: zeitListe }
+    SelectionDialog {
+        id: zeitWahl
+        titleText: "Belichtungszeit"
+        model: zeitListe
+        Component.onCompleted: {
+            for (var i = 0; i < zeiten.length; i++)
+                zeitListe.append({ name: i == 0 ? "Automatisch" : zeitName(zeiten[i]) + (zeiten[i] < 450000 ? " s" : "") })
+        }
+        onStatusChanged: if (status == DialogStatus.Opening) {
+            var w = 0
+            for (var i = 0; i < zeiten.length; i++)
+                if (zeiten[i] == kam.zeitManuell) w = i
+            selectedIndex = w
+        }
+        onAccepted: kam.zeitManuell = zeiten[selectedIndex]
+    }
+
     // --- bottom: settings of the current mode ----------------------------
     Row {
         id: leiste
-        anchors { bottom: parent.bottom; bottomMargin: 12; horizontalCenter: parent.horizontalCenter }
-        spacing: 10
+        anchors { bottom: parent.bottom; bottomMargin: 12; left: parent.left; leftMargin: 126 }
+        spacing: 8
 
         // exposure compensation (Auto, Sport, Nacht)
         Row {
             spacing: 6
             visible: kam.modus != 2
-            Chip { text: "−"; breite: 56; onGeklickt: kam.ev = Math.max(-2, kam.ev - 0.5) }
+            Chip { text: "−"; breite: 52; onGeklickt: kam.ev = Math.max(-2, kam.ev - 0.5) }
             Chip {
                 text: (kam.ev > 0 ? "+" : (kam.ev < 0 ? "−" : "±")) + Math.abs(kam.ev).toFixed(1) + " EV"
-                breite: 104
+                breite: 96
                 gewaehlt: kam.ev != 0
                 onGeklickt: kam.ev = 0
             }
-            Chip { text: "+"; breite: 56; onGeklickt: kam.ev = Math.min(2, kam.ev + 0.5) }
+            Chip { text: "+"; breite: 52; onGeklickt: kam.ev = Math.min(2, kam.ev + 0.5) }
         }
 
         // exposure time (Sport Nacht)
@@ -226,7 +273,7 @@ Rectangle {
                 model: [3, 5, 8]
                 Chip {
                     text: modelData + "×"
-                    breite: 64
+                    breite: 52
                     gewaehlt: kam.bilderProFoto == modelData
                     onGeklickt: kam.bilderProFoto = modelData
                 }
@@ -236,14 +283,14 @@ Rectangle {
         Chip {
             visible: kam.modus == 3
             text: kam.ausDerHand ? "Hand" : "Aufgelegt"
-            breite: 124
+            breite: 108
             gewaehlt: kam.ausDerHand
             onGeklickt: { kam.ausDerHand = !kam.ausDerHand; hilfeTimer.restart() }
         }
 
         Chip {
-            text: kam.originaleBehalten ? "RAW: ja" : "RAW: nein"
-            breite: 150
+            text: "RAW"
+            breite: 72
             gewaehlt: kam.originaleBehalten
             onGeklickt: kam.originaleBehalten = !kam.originaleBehalten
         }

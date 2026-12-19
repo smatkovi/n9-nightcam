@@ -1,0 +1,263 @@
+FCam::Action::~Action()
+FCam::AsyncFileWriter::~AsyncFileWriter()
+FCam::AsyncFileWriter::AsyncFileWriter()
+FCam::AsyncFileWriter::cancel()
+FCam::AsyncFileWriter::run()
+FCam::AsyncFileWriter::saveDNG(FCam::Frame, std::string)
+FCam::AsyncFileWriter::saveDump(FCam::Frame, std::string)
+FCam::AsyncFileWriter::saveDump(FCam::Image, std::string)
+FCam::AsyncFileWriter::saveJPEG(FCam::Frame, std::string, int)
+FCam::AsyncFileWriter::saveJPEG(FCam::Image, std::string, int)
+FCam::AsyncFileWriter::SaveRequest::~SaveRequest()
+FCam::autoExpose(FCam::Shot*, FCam::Frame const&, float, int, float)
+FCam::AutoFocus::AutoFocus(FCam::Lens*, FCam::Rect)
+FCam::AutoFocus::startSweep()
+FCam::AutoFocus::update(FCam::Frame const&)
+FCam::autoWhiteBalance(FCam::Shot*, FCam::Frame const&, int, int, float)
+FCam::bytesPerPixel(FCam::ImageFormat)
+FCam::colorMatrixInterpolate(float const*, float const*, float, float*)
+FCam::CopyableAction<FCam::Flash::FireAction>::~CopyableAction()
+FCam::CopyableAction<FCam::Flash::FireAction>::copy() const
+FCam::CopyableAction<FCam::Lens::ApertureAction>::~CopyableAction()
+FCam::CopyableAction<FCam::Lens::ApertureAction>::copy() const
+FCam::CopyableAction<FCam::Lens::FocusAction>::~CopyableAction()
+FCam::CopyableAction<FCam::Lens::FocusAction>::copy() const
+FCam::CopyableAction<FCam::Lens::ZoomAction>::~CopyableAction()
+FCam::CopyableAction<FCam::Lens::ZoomAction>::copy() const
+FCam::demosaic(FCam::Frame, float, bool, int, float)
+FCam::Device::~Device()
+FCam::_DNGFrame::baseShot() const
+FCam::_DNGFrame::bayerPattern() const
+FCam::_DNGFrame::debug(char const*) const
+FCam::_DNGFrame::_DNGFrame()
+FCam::_DNGFrame::~_DNGFrame()
+FCam::DNGFrame::~DNGFrame()
+FCam::DNGFrame::DNGFrame(FCam::_DNGFrame*)
+FCam::DNGFrame::DNGFrame(FCam::DNGFrame const&)
+FCam::_DNGFrame::manufacturer() const
+FCam::_DNGFrame::maxRawValue() const
+FCam::_DNGFrame::minRawValue() const
+FCam::_DNGFrame::model() const
+FCam::_DNGFrame::platform() const
+FCam::_DNGFrame::rawToRGBColorMatrix(int, int*, int*) const
+FCam::DNGFrame::thumbnail()
+FCam::error(int, char const*, ...)
+FCam::error(int, FCam::EventGenerator*, char const*, ...)
+FCam::_eventQueue
+FCam::Flash::FireAction::doAction()
+FCam::Flash::FireAction::~FireAction()
+FCam::Flash::FireAction::FireAction(FCam::Flash*)
+FCam::Flash::FireAction::FireAction(FCam::Flash*, int)
+FCam::Flash::FireAction::FireAction(FCam::Flash*, int, float, int)
+FCam::Flash::~Flash()
+FCam::Flash::Tags::Tags(FCam::Frame)
+FCam::_Frame::debug(char const*) const
+FCam::_Frame::_Frame()
+FCam::_Frame::~_Frame()
+FCam::Frame::~Frame()
+FCam::Frame::platform() const
+FCam::getNextEvent(FCam::Event*)
+FCam::getNextEvent(FCam::Event*, FCam::EventGenerator*)
+FCam::getNextEvent(FCam::Event*, int)
+FCam::getNextEvent(FCam::Event*, int, FCam::EventGenerator*)
+FCam::getNextEvent(FCam::Event*, int, int)
+FCam::getNextEvent(FCam::Event*, int, int, FCam::EventGenerator*)
+FCam::Image::AutoAllocate
+FCam::Image::copy() const
+FCam::Image::copyFrom(FCam::Image const&)
+FCam::Image::debug(char const*) const
+FCam::Image::Discard
+FCam::Image::~Image()
+FCam::Image::Image()
+FCam::Image::Image(FCam::Image const&)
+FCam::Image::Image(FCam::Size, FCam::ImageFormat)
+FCam::Image::Image(FCam::Size, FCam::ImageFormat, unsigned char*, int)
+FCam::Image::Image(int, int, FCam::ImageFormat)
+FCam::Image::Image(int, int, FCam::ImageFormat, unsigned char*, int)
+FCam::Image::Image(int, int, FCam::Size, FCam::ImageFormat, bool)
+FCam::Image::lock(int)
+FCam::Image::operator=(FCam::Image const&)
+FCam::Image::operator==(FCam::Image const&) const
+FCam::Image::setBuffer(unsigned char*, unsigned char*)
+FCam::Image::subImage(unsigned int, unsigned int, FCam::Size) const
+FCam::Image::unlock()
+FCam::invert3x3(double*, double*)
+FCam::invert3x3(float*, float*)
+FCam::launch_async_file_writer_thread_(void*)
+FCam::Lens::ApertureAction::~ApertureAction()
+FCam::Lens::ApertureAction::ApertureAction(FCam::Lens*)
+FCam::Lens::ApertureAction::ApertureAction(FCam::Lens*, int, float)
+FCam::Lens::ApertureAction::ApertureAction(FCam::Lens*, int, float, float)
+FCam::Lens::ApertureAction::doAction()
+FCam::Lens::FocusAction::doAction()
+FCam::Lens::FocusAction::~FocusAction()
+FCam::Lens::FocusAction::FocusAction(FCam::Lens*)
+FCam::Lens::FocusAction::FocusAction(FCam::Lens*, int, float)
+FCam::Lens::FocusAction::FocusAction(FCam::Lens*, int, float, float)
+FCam::Lens::~Lens()
+FCam::Lens::Tags::Tags(FCam::Frame)
+FCam::Lens::ZoomAction::doAction()
+FCam::Lens::ZoomAction::~ZoomAction()
+FCam::Lens::ZoomAction::ZoomAction(FCam::Lens*)
+FCam::Lens::ZoomAction::ZoomAction(FCam::Lens*, int, float)
+FCam::Lens::ZoomAction::ZoomAction(FCam::Lens*, int, float, float)
+FCam::loadDNGPrivateData_v1(FCam::_DNGFrame*, std::basic_stringstream<char, std::char_traits<char>, std::allocator<char> >&)
+FCam::loadDNGPrivateData_v2(FCam::_DNGFrame*, std::basic_stringstream<char, std::char_traits<char>, std::allocator<char> >&)
+FCam::loadDNG(std::string const&)
+FCam::loadDump(std::string)
+FCam::makeLUT(FCam::Frame const&, float, int, float, unsigned char*)
+FCam::makeThumbnail(FCam::Frame, FCam::Size const&, float, int, float)
+FCam::makeThumbnailRAW(FCam::Frame, FCam::Size const&, float, int, float)
+FCam::operator>>(std::istream&, FCam::TagValue&)
+FCam::operator<<(std::ostream&, FCam::TagValue const&)
+FCam::panic(char const*, int, char const*, ...)
+FCam::postEvent(FCam::Event)
+FCam::postEvent(int, int, std::string const&, FCam::EventGenerator*)
+FCam::readType(int)
+FCam::saveDNG(FCam::Frame, std::string const&)
+FCam::saveDNGPrivateData_v1(FCam::Frame const&, std::basic_stringstream<char, std::char_traits<char>, std::allocator<char> >&, std::vector<float, std::allocator<float> > const&, std::vector<float, std::allocator<float> > const&)
+FCam::saveDNGPrivateData_v2(FCam::Frame const&, std::basic_stringstream<char, std::char_traits<char>, std::allocator<char> >&, std::vector<float, std::allocator<float> > const&, std::vector<float, std::allocator<float> > const&)
+FCam::saveDump(FCam::Frame, std::string)
+FCam::saveDump(FCam::Image, std::string)
+FCam::saveJPEG(FCam::Frame, std::string, int)
+FCam::saveJPEG(FCam::Image, std::string, int)
+FCam::Sensor::attach(FCam::Device*)
+FCam::Sensor::getDropPolicy()
+FCam::Sensor::getFrameLimit()
+FCam::Sensor::maxHistogramRegions() const
+FCam::Sensor::maxImageSize() const
+FCam::Sensor::minGain() const
+FCam::Sensor::~Sensor()
+FCam::Sensor::Sensor()
+FCam::Sensor::setDropPolicy(FCam::Sensor::DropPolicy)
+FCam::Sensor::setFrameLimit(int)
+FCam::Sensor::tagFrame(FCam::Frame)
+FCam::Shot::addAction(FCam::Action const&)
+FCam::Shot::clearActions()
+FCam::Shot::clearColorMatrix()
+FCam::Shot::_id
+FCam::Shot::_idLock
+FCam::Shot::operator=(FCam::Shot const&)
+FCam::Shot::setColorMatrix(int const*)
+FCam::Shot::~Shot()
+FCam::Shot::Shot()
+FCam::Shot::Shot(FCam::Shot const&)
+FCam::TagValue::dummyDouble
+FCam::TagValue::dummyDoubleVector
+FCam::TagValue::dummyFloat
+FCam::TagValue::dummyFloatVector
+FCam::TagValue::dummyInt
+FCam::TagValue::dummyIntVector
+FCam::TagValue::dummyString
+FCam::TagValue::dummyStringVector
+FCam::TagValue::dummyTime
+FCam::TagValue::dummyTimeVector
+FCam::TagValue::fromString(std::string const&)
+FCam::TagValue::nullify()
+FCam::TagValue::operator double&() const
+FCam::TagValue::operator=(double const&)
+FCam::TagValue::operator=(FCam::TagValue const&)
+FCam::TagValue::operator FCam::Time&() const
+FCam::TagValue::operator=(FCam::Time const&)
+FCam::TagValue::operator float&() const
+FCam::TagValue::operator=(float const&)
+FCam::TagValue::operator int&() const
+FCam::TagValue::operator=(int const&)
+FCam::TagValue::operator std::string&() const
+FCam::TagValue::operator=(std::string const&)
+FCam::TagValue::operator std::vector<double, std::allocator<double> >&() const
+FCam::TagValue::operator=(std::vector<double, std::allocator<double> > const&)
+FCam::TagValue::operator std::vector<FCam::Time, std::allocator<FCam::Time> >&() const
+FCam::TagValue::operator=(std::vector<FCam::Time, std::allocator<FCam::Time> > const&)
+FCam::TagValue::operator std::vector<float, std::allocator<float> >&() const
+FCam::TagValue::operator=(std::vector<float, std::allocator<float> > const&)
+FCam::TagValue::operator std::vector<int, std::allocator<int> >&() const
+FCam::TagValue::operator=(std::vector<int, std::allocator<int> > const&)
+FCam::TagValue::operator std::vector<std::string, std::allocator<std::string> >&() const
+FCam::TagValue::operator=(std::vector<std::string, std::allocator<std::string> > const&)
+FCam::TagValue::~TagValue()
+FCam::TagValue::TagValue()
+FCam::TagValue::TagValue(double)
+FCam::TagValue::TagValue(FCam::TagValue const&)
+FCam::TagValue::TagValue(FCam::Time)
+FCam::TagValue::TagValue(float)
+FCam::TagValue::TagValue(int)
+FCam::TagValue::TagValue(std::string)
+FCam::TagValue::TagValue(std::vector<double, std::allocator<double> >)
+FCam::TagValue::TagValue(std::vector<FCam::Time, std::allocator<FCam::Time> >)
+FCam::TagValue::TagValue(std::vector<float, std::allocator<float> >)
+FCam::TagValue::TagValue(std::vector<int, std::allocator<int> >)
+FCam::TagValue::TagValue(std::vector<std::string, std::allocator<std::string> >)
+FCam::TagValue::toBlob() const
+FCam::TagValue::toString() const
+FCam::tiffEntryLookup(std::string const&)
+FCam::tiffEntryLookup(unsigned short)
+FCam::tiffEntryTypes
+FCam::TiffFile::addIfd()
+FCam::TiffFile::convDouble(void const*)
+FCam::TiffFile::convFloat(void const*)
+FCam::TiffFile::convLong(void const*)
+FCam::TiffFile::convRational(void const*)
+FCam::TiffFile::convShort(void const*)
+FCam::TiffFile::eraseIfds()
+FCam::TiffFile::filename() const
+FCam::TiffFile::ifds() const
+FCam::TiffFile::ifds(int)
+FCam::TiffFile::readByteArray(unsigned int, unsigned int, unsigned char*)
+FCam::TiffFile::readFrom(std::string const&)
+FCam::TiffFile::readHeader()
+FCam::TiffFile::readIfd(unsigned int, FCam::TiffIfd*, unsigned int*)
+FCam::TiffFile::readShortArray(unsigned int, unsigned int, unsigned short*)
+FCam::TiffFile::readSubIfds(FCam::TiffIfd*)
+FCam::TiffFile::setError(std::string, std::string)
+FCam::TiffFile::~TiffFile()
+FCam::TiffFile::TiffFile()
+FCam::TiffFile::TiffFile(std::string const&)
+FCam::TiffFile::writeTo(std::string const&)
+FCam::TiffIfd::addExifIfd()
+FCam::TiffIfd::add(FCam::RawTiffIfdEntry const&)
+FCam::TiffIfd::add(std::string const&, FCam::TagValue const&)
+FCam::TiffIfd::addSubIfd()
+FCam::TiffIfd::add(unsigned short, FCam::TagValue const&)
+FCam::TiffIfdEntry::name() const
+FCam::TiffIfdEntry::operator<(FCam::TiffIfdEntry const&) const
+FCam::TiffIfdEntry::parse() const
+FCam::TiffIfdEntry::setValue(FCam::TagValue const&)
+FCam::TiffIfdEntry::tag() const
+FCam::TiffIfdEntry::TiffIfdEntry(FCam::RawTiffIfdEntry const&, FCam::TiffFile*)
+FCam::TiffIfdEntry::TiffIfdEntry(unsigned short, FCam::TagValue const&, FCam::TiffFile*)
+FCam::TiffIfdEntry::TiffIfdEntry(unsigned short, FCam::TiffFile*)
+FCam::TiffIfdEntry::valid() const
+FCam::TiffIfdEntry::value() const
+FCam::TiffIfdEntry::writeDataBlock(_IO_FILE*)
+FCam::TiffIfdEntry::write(_IO_FILE*)
+FCam::TiffIfd::eraseExifIfd()
+FCam::TiffIfd::eraseSubIfds()
+FCam::TiffIfd::find(unsigned short)
+FCam::TiffIfd::find(unsigned short) const
+FCam::TiffIfd::getImage(bool)
+FCam::TiffIfd::setImage(FCam::Image)
+FCam::TiffIfd::subIfds()
+FCam::TiffIfd::subIfds(int) const
+FCam::TiffIfd::~TiffIfd()
+FCam::TiffIfd::TiffIfd(FCam::TiffFile*)
+FCam::TiffIfd::writeImage(_IO_FILE*)
+FCam::TiffIfd::write(_IO_FILE*, unsigned int, unsigned int*)
+FCam::Time::monotonic()
+FCam::Time::normalize()
+FCam::Time::now()
+FCam::Time::operator!=(FCam::Time const&) const
+FCam::Time::operator-(FCam::Time const&) const
+FCam::Time::operator<(FCam::Time const&) const
+FCam::Time::operator<=(FCam::Time const&) const
+FCam::Time::operator==(FCam::Time const&) const
+FCam::Time::operator>(FCam::Time const&) const
+FCam::Time::operator>=(FCam::Time const&) const
+FCam::Time::operator+=(int)
+FCam::Time::operator+(int) const
+FCam::Time::operator timespec()
+FCam::Time::operator timeval()
+FCam::version()
+FCam::warning(int, char const*, ...)
+FCam::warning(int, FCam::EventGenerator*, char const*, ...)
+FCam::xyToCCT(float, float)
