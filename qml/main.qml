@@ -15,7 +15,9 @@ Rectangle {
         "Automatik",
         "Kurze Belichtung für Bewegtes, z. B. aus dem Zug",
         "1/" + kam.zeitNenner + " s, danach aufgehellt und entrauscht",
-        kam.bilderProFoto + " Bilder werden übereinandergelegt. Handy ruhig auflegen."
+        kam.bilderProFoto + " Bilder werden übereinandergelegt. "
+            + (kam.ausDerHand ? "Aus der Hand: kurze Einzelbilder, möglichst ruhig halten."
+                              : "Handy ruhig auflegen.")
     ]
 
     Kamera {
@@ -223,12 +225,20 @@ Rectangle {
             Repeater {
                 model: [3, 5, 8]
                 Chip {
-                    text: modelData + " Bilder"
-                    breite: 104
+                    text: modelData + "×"
+                    breite: 64
                     gewaehlt: kam.bilderProFoto == modelData
                     onGeklickt: kam.bilderProFoto = modelData
                 }
             }
+        }
+
+        Chip {
+            visible: kam.modus == 3
+            text: kam.ausDerHand ? "Hand" : "Aufgelegt"
+            breite: 124
+            gewaehlt: kam.ausDerHand
+            onGeklickt: { kam.ausDerHand = !kam.ausDerHand; hilfeTimer.restart() }
         }
 
         Chip {

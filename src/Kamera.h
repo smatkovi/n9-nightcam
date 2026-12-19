@@ -26,6 +26,8 @@ class Kamera : public QDeclarativeItem
     Q_PROPERTY(int bilderProFoto READ bilderProFoto WRITE setBilderProFoto NOTIFY bilderProFotoChanged)
     // keep the raw data of the (first) frame next to the result (..._roh.dng)
     Q_PROPERTY(bool originaleBehalten READ originaleBehalten WRITE setOriginaleBehalten NOTIFY originaleBehaltenChanged)
+    // Nacht held by hand: short frames (at most 1/8 s), else up to 1 s each
+    Q_PROPERTY(bool ausDerHand READ ausDerHand WRITE setAusDerHand NOTIFY ausDerHandChanged)
     Q_PROPERTY(bool aktiv READ aktiv WRITE setAktiv NOTIFY aktivChanged)
 
     Q_PROPERTY(bool bereit READ bereit NOTIFY zustandChanged)        // shutter usable
@@ -51,6 +53,8 @@ public:
     void setBilderProFoto(int n);
     bool originaleBehalten() const { return m_originaleBehalten; }
     void setOriginaleBehalten(bool b);
+    bool ausDerHand() const { return m_ausDerHand; }
+    void setAusDerHand(bool b);
     bool aktiv() const { return m_aktiv; }
     void setAktiv(bool a);
 
@@ -93,6 +97,7 @@ signals:
     void zeitNennerChanged();
     void bilderProFotoChanged();
     void originaleBehaltenChanged();
+    void ausDerHandChanged();
     void aktivChanged();
     void zustandChanged();
     void belichtungChanged();
@@ -115,6 +120,7 @@ private:
     int m_zeitNenner;
     int m_bilderProFoto;
     bool m_originaleBehalten;
+    bool m_ausDerHand;
     bool m_aktiv;
 
     bool m_laeuft;      // viewfinder frames are coming

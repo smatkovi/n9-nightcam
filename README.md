@@ -7,7 +7,7 @@ A camera app for MeeGo Harmattan (Nokia N9, N950) with four modes:
 | **Auto** | Exposure from the viewfinder metering (±2 EV), at most 1/15 s, then gain. Full resolution through FCam's demosaic; if even full gain is not enough, the raw path of the night modes. |
 | **Sport** | At most 1/250 s, the rest as gain: for moving subjects, e.g. out of a train window. Fires at once, without waiting for the autofocus. |
 | **Sport Nacht** (sport night) | Fixed short exposure (1/30, 1/60 or 1/125 s) with the gain the scene needs (up to 32x), then developed from the raw data: 2x2 Bayer binning, colour noise smoothed, grey-world white balance, levels and gamma. 1640x1232. |
-| **Nacht** (night) | 3, 5 or 8 raw frames of up to 1 s each, aligned (shift only, found on a brightness pyramid) and averaged, then developed like Sport Nacht. Put the phone down or lean it against something. |
+| **Nacht** (night) | 3, 5 or 8 raw frames, aligned (shift only, found on a brightness pyramid) and averaged, then developed like Sport Nacht. *Aufgelegt* (phone put down): up to 1 s per frame. *Hand*: at most 1/8 s per frame, the rest as gain. In the dark it focuses at infinity unless a tap found focus. |
 
 "RAW: ja" keeps the raw data of the (first) frame as `…_roh.dng` next to the
 JPEG. Pictures go to `MyDocs/DCIM` as `NK_YYYYMMDD_HHMMSS.jpg`, so the gallery

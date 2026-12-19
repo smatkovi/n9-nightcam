@@ -24,6 +24,7 @@ const int SUCHER_MAX_ZEIT = 66000;          // viewfinder exposure cap: 15 fps
 const int HAND_MAX_ZEIT = 66000;            // Auto: longest exposure held by hand (1/15 s)
 const int SPORT_MAX_ZEIT = 4000;            // Sport: 1/250 s
 const int NACHT_MAX_ZEIT = 1000000;         // Nacht: 1 s per frame, phone put down
+const int NACHT_HAND_MAX_ZEIT = 125000;     // Nacht by hand: 1/8 s per frame
 const int SCHAERFE_B = 16, SCHAERFE_H = 12; // sharpness map cells
 
 void aufrufen(QObject *ziel, const char *methode)
@@ -161,7 +162,9 @@ public:
         int zeitNenner;
         int bilder;
         bool originale;
-        Einstellungen() : modus(0), ev(0), zeitNenner(60), bilder(5), originale(false) {}
+        bool hand;
+        Einstellungen()
+            : modus(0), ev(0), zeitNenner(60), bilder(5), originale(false), hand(false) {}
     };
 
     explicit KameraFaden(Kamera *k)
@@ -275,7 +278,7 @@ KameraFaden::Plan KameraFaden::planen(const Einstellungen &e) const
     else if (e.modus == Kamera::SportNacht)
         grenze = 1000000 / qMax(1, e.zeitNenner);
     else if (e.modus == Kamera::Nacht)
-        grenze = NACHT_MAX_ZEIT;
+        grenze = e.hand ? NACHT_HAND_MAX_ZEIT : NACHT_MAX_ZEIT;
     p.zeit = int(qBound(double(s->minExposure()), gesamt, double(grenze)));
     p.gain = float(qBound(1.0, gesamt / p.zeit, double(maxGain)));
     if (e.modus == Kamera::Nacht) {
@@ -613,7 +616,7 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
 Kamera::Kamera(QDeclarativeItem *parent)
     : QDeclarativeItem(parent), m_faden(0), m_alterFaden(0),
       m_modus(Auto), m_ev(0), m_zeitNenner(60), m_bilderProFoto(5),
-      m_originaleBehalten(false), m_aktiv(false),
+      m_originaleBehalten(false), m_ausDerHand(false), m_aktiv(false),
       m_laeuft(false), m_nimmtAuf(false), m_arbeitet(false), m_bildUnterwegs(false),
       m_fokus(0)
 {
@@ -625,6 +628,7 @@ Kamera::Kamera(QDeclarativeItem *parent)
     m_zeitNenner = s.value(QLatin1String("zeitNenner"), 60).toInt();
     m_bilderProFoto = s.value(QLatin1String("bilderProFoto"), 5).toInt();
     m_originaleBehalten = s.value(QLatin1String("originaleBehalten"), false).toBool();
+    m_ausDerHand = s.value(QLatin1String("ausDerHand"), false).toBool();
 
     QDir().mkpath(fotoOrdner());
 }
@@ -708,6 +712,16 @@ void Kamera::setOriginaleBehalten(bool b)
     emit originaleBehaltenChanged();
 }
 
+void Kamera::setAusDerHand(bool b)
+{
+    if (b == m_ausDerHand)
+        return;
+    m_ausDerHand = b;
+    einstellungenWeitergeben();
+    speichernEinstellungen();
+    emit ausDerHandChanged();
+}
+
 void Kamera::speichernEinstellungen()
 {
     QSettings s;
@@ -716,6 +730,7 @@ void Kamera::speichernEinstellungen()
     s.setValue(QLatin1String("zeitNenner"), m_zeitNenner);
     s.setValue(QLatin1String("bilderProFoto"), m_bilderProFoto);
     s.setValue(QLatin1String("originaleBehalten"), m_originaleBehalten);
+    s.setValue(QLatin1String("ausDerHand"), m_ausDerHand);
 }
 
 void Kamera::einstellungenWeitergeben()
@@ -728,6 +743,7 @@ void Kamera::einstellungenWeitergeben()
     e.zeitNenner = m_zeitNenner;
     e.bilder = m_bilderProFoto;
     e.originale = m_originaleBehalten;
+    e.hand = m_ausDerHand;
     m_faden->einstellen(e);
 }
 

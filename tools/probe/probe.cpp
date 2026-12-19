@@ -19,6 +19,7 @@ class Kamera : public QDeclarativeItem {
     Q_PROPERTY(int zeitNenner READ zeitNenner WRITE setZeitNenner NOTIFY changed)
     Q_PROPERTY(int bilderProFoto READ bilderProFoto WRITE setBilderProFoto NOTIFY changed)
     Q_PROPERTY(bool originaleBehalten READ originaleBehalten WRITE setOriginaleBehalten NOTIFY changed)
+    Q_PROPERTY(bool ausDerHand READ ausDerHand WRITE setAusDerHand NOTIFY changed)
     Q_PROPERTY(bool aktiv READ aktiv WRITE setAktiv NOTIFY changed)
     Q_PROPERTY(bool bereit READ bereit NOTIFY changed)
     Q_PROPERTY(bool beschaeftigt READ beschaeftigt NOTIFY changed)
@@ -27,13 +28,14 @@ class Kamera : public QDeclarativeItem {
     Q_PROPERTY(QString letztesBild READ letztesBild NOTIFY changed)
     Q_PROPERTY(int fokus READ fokus NOTIFY changed)
 public:
-    Kamera(QDeclarativeItem *p = 0) : QDeclarativeItem(p), m(startModus), e(0.5), z(60), b(5), o(true), a(false)
+    Kamera(QDeclarativeItem *p = 0) : QDeclarativeItem(p), m(startModus), e(0.5), z(60), b(5), o(true), a(false), hd(true)
     { setFlag(ItemHasNoContents, false); }
     int modus() const { return m; } void setModus(int v) { m = v; emit changed(); }
     qreal ev() const { return e; } void setEv(qreal v) { e = v; emit changed(); }
     int zeitNenner() const { return z; } void setZeitNenner(int v) { z = v; emit changed(); }
     int bilderProFoto() const { return b; } void setBilderProFoto(int v) { b = v; emit changed(); }
     bool originaleBehalten() const { return o; } void setOriginaleBehalten(bool v) { o = v; emit changed(); }
+    bool ausDerHand() const { return hd; } void setAusDerHand(bool v) { hd = v; emit changed(); }
     bool aktiv() const { return a; } void setAktiv(bool v) { a = v; emit changed(); }
     bool bereit() const { return !startBusy; }
     bool beschaeftigt() const { return startBusy; }
@@ -49,7 +51,7 @@ public slots:
 signals:
     void changed();
 private:
-    int m; qreal e; int z, b; bool o, a;
+    int m; qreal e; int z, b; bool o, a, hd;
 };
 
 int main(int argc, char **argv)
