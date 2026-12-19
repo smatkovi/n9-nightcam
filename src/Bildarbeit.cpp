@@ -228,7 +228,7 @@ QImage tonwerteEbenen(const Ebenen &e, double ziel, double saettigung)
     double gamma = 1.0;
     if (mittel > 0.001 && mittel < 0.999)
         gamma = std::log(ziel) / std::log(mittel);
-    gamma = gamma < 0.3 ? 0.3 : (gamma > 1.2 ? 1.2 : gamma);
+    gamma = gamma < 0.3 ? 0.3 : (gamma > 2.0 ? 2.0 : gamma);
     // gamma through a table over the stretched 0..1 range
     const int T = 4096;
     std::vector<float> kurve(T + 1);

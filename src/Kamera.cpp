@@ -121,6 +121,7 @@ QImage rgbBild(const FCam::Image &bild)
 struct Arbeit {
     Kamera *kamera;
     int modus;
+    double ev;                  // exposure compensation, also for the raw development
     bool entwickeln;            // raw path (dark): planes -> Bildarbeit::entwickeln
     FCam::Frame bild;           // normal path: demosaic this frame
     Bildarbeit::Ebenen ebenen;  // raw path
@@ -136,10 +137,14 @@ void fertigstellen(Arbeit a)
     QString ergebnis;
     QImage aus;
     if (a.entwickeln) {
+        // The development brightens to a target mean on its own, which
+        // would undo the compensation: scale the target with it (half a
+        // stop of target per EV keeps +2 from washing out).
+        const double k = std::pow(2.0, 0.5 * a.ev);
         if (a.modus == Kamera::Nacht)
-            aus = Bildarbeit::entwickeln(a.ebenen, 6, 0, 0.36, 0.85);
+            aus = Bildarbeit::entwickeln(a.ebenen, 6, 0, qBound(0.08, 0.36 * k, 0.6), 0.85);
         else
-            aus = Bildarbeit::entwickeln(a.ebenen, 12, 1, 0.40, 0.7);
+            aus = Bildarbeit::entwickeln(a.ebenen, 12, 1, qBound(0.08, 0.40 * k, 0.6), 0.7);
         a.ebenen = Bildarbeit::Ebenen();
     } else if (a.bild.valid()) {
         FCam::Image rgb = FCam::demosaic(a.bild, 50.0f, true, 0, 2.2f);
@@ -572,6 +577,7 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     Arbeit a;
     a.kamera = m_kamera;
     a.modus = e.modus;
+    a.ev = e.modus == Kamera::SportNacht ? 0.0 : e.ev;
     a.entwickeln = p.entwickeln;
     a.ziel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String(".jpg");
     a.rohZiel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String("_roh.dng");

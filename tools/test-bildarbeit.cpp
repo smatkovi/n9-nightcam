@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <QFile>
 #include <vector>
+#include <cmath>
 #include "../src/Bildarbeit.h"
 
 int main(int argc, char **argv)
@@ -59,8 +60,10 @@ int main(int argc, char **argv)
         if (a.size() > 7)
             stapler.ergebnis(e);
         printf("binned %dx%d after %d ms\n", e.w, e.h, t.elapsed());
-        QImage aus = nacht ? Bildarbeit::entwickeln(e, 6, 0, 0.36, 0.85)
-                           : Bildarbeit::entwickeln(e, 12, 1, 0.40, 0.6);
+        // EV=-2 etc. in the environment: same target scaling as the app
+        const double k = std::pow(2.0, 0.5 * qgetenv("EV").toDouble());
+        QImage aus = nacht ? Bildarbeit::entwickeln(e, 6, 0, qBound(0.08, 0.36 * k, 0.6), 0.85)
+                           : Bildarbeit::entwickeln(e, 12, 1, qBound(0.08, 0.40 * k, 0.6), 0.7);
         if (!aus.save(a[3], 0, 92))
             printf("saving %s failed\n", qPrintable(a[3]));
         printf("roh %dx%d in %d ms\n", aus.width(), aus.height(), t.elapsed());
