@@ -431,6 +431,10 @@ QImage stapeln(const QStringList &dateien, Ergebnis *ergebnis)
 
 // --- raw ----------------------------------------------------------------------
 
+namespace {
+int hotpixelEntfernen(std::vector<float> &p, int w, int h);
+}
+
 void rohHalbieren(const unsigned short *roh, int breite, int hoehe, int zeilenBytes,
                   int muster, Ebenen &aus)
 {
@@ -458,9 +462,51 @@ void rohHalbieren(const unsigned short *roh, int breite, int hoehe, int zeilenBy
             g[x] = 0.5f * (z[ry][x2 + bx] + z[by][x2 + rx]);
         }
     }
+    hotpixelEntfernen(aus.r, aus.w, aus.h);
+    hotpixelEntfernen(aus.g, aus.w, aus.h);
+    hotpixelEntfernen(aus.b, aus.w, aus.h);
 }
 
 namespace {
+
+// Hot pixels: a value far above all eight neighbours of the same colour
+// plane is a sensor defect (or a cosmic ray), not detail; after aligning the
+// frames of a night stack they would turn into short coloured streaks.
+int hotpixelEntfernen(std::vector<float> &p, int w, int h)
+{
+    int ersetzt = 0;
+    std::vector<float> zeile0(p.begin(), p.begin() + w), zeile1(w);
+    for (int y = 1; y + 1 < h; ++y) {
+        // zeile0 = original row y-1; row y is still original in p
+        std::copy(p.begin() + y * w, p.begin() + (y + 1) * w, zeile1.begin());
+        const float *o = &zeile0[0], *m = &zeile1[0], *u = &p[(y + 1) * w];
+        float *d = &p[y * w];
+        for (int x = 1; x + 1 < w; ++x) {
+            const float v = m[x];
+            // largest and second largest neighbour: two defects side by side
+            // must not protect each other, a real light has >= 2 bright ones
+            const float nb[8] = { o[x - 1], o[x], o[x + 1], m[x - 1], m[x + 1],
+                                  u[x - 1], u[x], u[x + 1] };
+            float mx = 0.f, mx2 = 0.f;
+            for (int k = 0; k < 8; ++k) {
+                if (nb[k] > mx) {
+                    mx2 = mx;
+                    mx = nb[k];
+                } else if (nb[k] > mx2) {
+                    mx2 = nb[k];
+                }
+            }
+            if (v > 3.f * mx2 + 16.f) {
+                // mean of the neighbours without the largest one
+                d[x] = (nb[0] + nb[1] + nb[2] + nb[3] + nb[4] + nb[5] + nb[6] + nb[7] - mx)
+                    / 7.f;
+                ++ersetzt;
+            }
+        }
+        zeile0.swap(zeile1);
+    }
+    return ersetzt;
+}
 
 // Brightness below which 99.7 % of the planes lie (sampled).
 float hellPunktEbenen(const Ebenen &e)

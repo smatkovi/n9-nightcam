@@ -349,6 +349,20 @@ void KameraFaden::run()
             // modes fire at once (the train does not wait).
             const bool scharfStellen = (e.modus == Kamera::Auto || e.modus == Kamera::Nacht)
                 && m_fokusStand != 2;
+            // In the dark the sharpness map is mostly noise and the sweep
+            // lands anywhere (night pictures came out with lights as discs):
+            // Nacht then focuses at infinity, unless a tap found focus.
+            const bool dunkel = m_bedarf > 0.9 * SUCHER_MAX_ZEIT * s->maxGain();
+            if (scharfStellen && e.modus == Kamera::Nacht && dunkel) {
+                linse->setFocus(linse->farFocus());
+                for (int i = 0; i < 50 && linse->focusChanging(); ++i)
+                    usleep(20000);
+                m_fokusStand = 0;
+                qWarning("nachtkamera: dunkel, Fokus unendlich");
+                aufnehmen(e, name);
+                s->stream(m_sucher);
+                continue;
+            }
             if (scharfStellen) {
                 m_afDannAusloesen = true;
                 m_wartenderName = name;
@@ -493,10 +507,10 @@ void KameraFaden::fokusSchritt(const FCam::Frame &f)
     m_afLaeuft = false;
     qWarning("nachtkamera: Fokus bestes %d (%.2f dpt), Schaerfe %.0f..%.0f", beste,
              m_afPos[beste], kleinste, m_afWert[beste]);
-    // No clear peak (dark, flat wall): park near hyperfocal, most night
-    // scenes are far away.
-    if (m_afWert[beste] <= 0 || m_afWert[beste] < 1.15 * kleinste) {
-        linse->setFocus(0.3f);
+    // No clear peak (dark, flat wall): park at infinity, most night scenes
+    // are far away.
+    if (m_afWert[beste] <= 0 || m_afWert[beste] < 1.3 * kleinste) {
+        linse->setFocus(linse->farFocus());
         m_fokusStand = 3;
     } else {
         linse->setFocus(m_afPos[beste]);
