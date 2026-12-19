@@ -47,6 +47,18 @@ void aufrufen(QObject *ziel, const char *methode, bool wert)
     QMetaObject::invokeMethod(ziel, methode, Qt::QueuedConnection, Q_ARG(bool, wert));
 }
 
+// FCam's global event queue: logged and emptied. initialize() fails at
+// once while any error event is queued, even an old one from the previous
+// session (going to the gallery and back gave "Kamera lässt sich nicht
+// starten").
+void ereignisseLeeren(const char *wo)
+{
+    FCam::Event e;
+    while (FCam::getNextEvent(&e))
+        qWarning("nachtkamera: FCam-Ereignis (%s) Typ %d, %d: %s", wo, e.type, e.data,
+                 e.description.c_str());
+}
+
 QString zeitText(int us)
 {
     if (us >= 450000)
@@ -301,7 +313,15 @@ void KameraFaden::run()
     FCam::Sensor *s = m_sensor;     // calls through the base class, via the vtable
     FCam::Lens *linse = m_linse;
     s->attach(m_linse);
-    if (s->initialize(0) != 0) {
+    ereignisseLeeren("vor dem Start");
+    int rc = s->initialize(0);
+    if (rc != 0) {
+        ereignisseLeeren("Start fehlgeschlagen");
+        usleep(200000);
+        rc = s->initialize(0);
+    }
+    if (rc != 0) {
+        ereignisseLeeren("zweiter Start fehlgeschlagen");
         aufrufen(m_kamera, "statusMeldung", QString::fromUtf8("Kamera lässt sich nicht starten"));
         delete m_linse;
         delete m_sensor;
@@ -426,6 +446,8 @@ void KameraFaden::run()
             }
         }
 
+        if (bildNr % 30 == 0)
+            ereignisseLeeren("Sucher");
         if (++bildNr % 5 == 0) {
             const Plan p = planen(e);
             const QString t = belichtungsText(p.zeit, p.gain, p.bilder);
@@ -448,6 +470,7 @@ void KameraFaden::run()
         }
     }
     s->stop();
+    ereignisseLeeren("Anhalten");
     qWarning("nachtkamera: Kamera angehalten");
     delete m_linse;
     delete m_sensor;
@@ -606,6 +629,7 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     }
     const bool ok = bekommen > 0 && !haltGewuenscht()
         && (p.entwickeln ? !a.ebenen.leer() : a.bild.valid());
+    ereignisseLeeren("Aufnahme");
     aufrufen(m_kamera, "aufnahmeFertig", ok);
     if (ok)
         QtConcurrent::run(fertigstellen, a);
