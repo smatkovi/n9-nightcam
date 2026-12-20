@@ -44,6 +44,16 @@ void rohHalbieren(const unsigned short *roh, int breite, int hoehe, int zeilenBy
 // aufhellen() / stapeln().
 QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigung);
 
+// White balance of the development (grey world on the mid tones): gains
+// for red and blue relative to green.
+void grauwelt(const Ebenen &e, float *kr, float *kb);
+
+// The linear planes as they go into entwickeln() -- sensor scale, white at
+// weiss -- as a LinearRaw DNG (16 bit RGB, the grey-world white balance as
+// AsShotNeutral, the sensor's colour matrices), for later development, e.g.
+// by Fotoschliff. bilder: frames averaged, for the description.
+bool linearDng(const Ebenen &e, float weiss, int bilder, const QString &pfad);
+
 // Night stacking on linear planes. The first frame is the reference; later
 // frames are aligned to it (shift only) and summed, frames that do not
 // match are skipped.

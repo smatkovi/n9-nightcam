@@ -132,7 +132,13 @@ struct Arbeit {
     FCam::Frame roh;            // keep as DNG (invalid = no)
     QString ziel;
     QString rohZiel;
+    QString stapelZiel;         // raw path: the linear planes as DNG (empty = no)
+    int bilder;                 // frames in the planes
+    Arbeit() : kamera(0), modus(0), ev(0), entwickeln(false), entrauschen(false), bilder(1) {}
 };
+
+// White level of the N9's raw data (black level already removed).
+const float ROH_WEISS = 959.f;
 
 void fertigstellen(Arbeit a)
 {
@@ -140,6 +146,11 @@ void fertigstellen(Arbeit a)
     uhr.start();
     QString ergebnis;
     QImage aus;
+    if (a.entwickeln && !a.stapelZiel.isEmpty()) {
+        // before entwickeln(), which works on the planes in place
+        if (!Bildarbeit::linearDng(a.ebenen, ROH_WEISS, a.bilder, a.stapelZiel))
+            qWarning("nachtkamera: %s ließ sich nicht schreiben", qPrintable(a.stapelZiel));
+    }
     if (a.entwickeln) {
         // The development brightens to a target mean on its own, which
         // would undo the compensation: scale the target with it (half a
@@ -164,6 +175,8 @@ void fertigstellen(Arbeit a)
         ergebnis = a.ziel;
     if (a.roh.valid() && !ergebnis.startsWith(QLatin1Char('!')))
         FCam::saveDNG(a.roh, std::string(a.rohZiel.toLocal8Bit().constData()));
+    if (!a.stapelZiel.isEmpty() && ergebnis.startsWith(QLatin1Char('!')))
+        QFile::remove(a.stapelZiel);
     qWarning("nachtkamera: verarbeitet in %d ms: %s", uhr.elapsed(), qPrintable(ergebnis));
     aufrufen(a.kamera, "verarbeitet", ergebnis);
 }
@@ -648,8 +661,13 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
             aufrufen(m_kamera, "statusMeldung", QString::fromUtf8("Stillhalten … %1/%2")
                      .arg(bekommen + 1).arg(p.bilder));
     }
-    if (p.bilder > 1 && stapler.bilder() > 0)
+    if (p.bilder > 1 && stapler.bilder() > 0) {
+        a.bilder = stapler.bilder();
         stapler.ergebnis(a.ebenen);
+    }
+    // RAW on: the planes the picture is developed from, for Fotoschliff
+    if (e.originale && p.entwickeln)
+        a.stapelZiel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String("_stapel.dng");
 
     // frames still queued (stopped early): out of the pipeline
     while (s->shotsPending() > 0 || s->framesPending() > 0) {

@@ -16,7 +16,12 @@ so EV still works. Sport keeps its 1/250 s cap and Sport Nacht its own
 1/30–1/125 s choice.
 
 "RAW: ja" keeps the raw data of the (first) frame as `…_roh.dng` next to the
-JPEG. Pictures go to `MyDocs/DCIM` as `NK_YYYYMMDD_HHMMSS.jpg`, so the gallery
+JPEG. In the raw-developed modes (Nacht, Sport Nacht, and Auto when it is too
+dark) it also keeps `…_stapel.dng`: the averaged, 2x2-binned linear planes the
+JPEG was developed from (LinearRaw DNG, 16 bit RGB, 1640x1232, ~12 MB, grey-world
+white balance as AsShotNeutral, FCam's N9 colour matrices). That is the stack's
+low noise with the raw data's headroom; Fotoschliff (the photo finishing app for the N9)
+develops from it when it is there, and LibRaw-based converters read it too. Pictures go to `MyDocs/DCIM` as `NK_YYYYMMDD_HHMMSS.jpg`, so the gallery
 picks them up. Tap the viewfinder to focus there (a sweep of the lens over
 the sharpness map; with no clear peak it parks near hyperfocal).
 
