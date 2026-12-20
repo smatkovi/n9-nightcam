@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <new>
 #include <vector>
 
 namespace Bildarbeit {
@@ -721,6 +723,378 @@ bool linearDng(const Ebenen &e, float weiss, int bilder, const QString &pfad)
     }
     QFile::remove(pfad);
     return datei.rename(pfad);
+}
+
+// --- exposure fusion ----------------------------------------------------------
+
+namespace {
+
+enum Quelltyp { U8, U16, F32 };
+
+void zeileLaden(const void *q, Quelltyp typ, int w, int y, float *aus)
+{
+    const long i = long(y) * w;
+    if (typ == U8)
+        nk_u8_zu_f(static_cast<const unsigned char *>(q) + i, w, aus);
+    else if (typ == U16)
+        nk_u16_zu_f(static_cast<const unsigned short *>(q) + i, w, aus);
+    else
+        std::memcpy(aus, static_cast<const float *>(q) + i, sizeof(float) * w);
+}
+
+// One pyramid step down: binomial filter, every second pixel and row.
+void runter(const void *q, Quelltyp typ, int w, int h, std::vector<float> &aus)
+{
+    const int w2 = (w + 1) / 2, h2 = (h + 1) / 2;
+    aus.resize(size_t(w2) * h2);
+    std::vector<float> zeile(w + 4);
+    std::vector<float> hz(5 * size_t(w2));
+    int tag[5] = { -1, -1, -1, -1, -1 };
+    for (int j = 0; j < h2; ++j) {
+        const float *r[5];
+        for (int t = 0; t < 5; ++t) {
+            const int y = klemmen(2 * j + t - 2, 0, h - 1), s = y % 5;
+            if (tag[s] != y) {
+                zeileLaden(q, typ, w, y, &zeile[2]);
+                zeile[0] = zeile[1] = zeile[2];
+                zeile[w + 2] = zeile[w + 3] = zeile[w + 1];
+                nk_runter_h(&zeile[2], w2, &hz[s * size_t(w2)]);
+                tag[s] = y;
+            }
+            r[t] = &hz[s * size_t(w2)];
+        }
+        nk_runter_v(r[0], r[1], r[2], r[3], r[4], w2, &aus[j * size_t(w2)]);
+    }
+}
+
+// One pyramid step up, a row at a time: the coarse level c (w2 x h2)
+// expanded to fine width w.
+class Hoch {
+public:
+    Hoch(const float *c, int w2, int h2, int w)
+        : m_c(c), m_w2(w2), m_h2(h2), m_w(w), m_zeile(w2 + 2), m_hz(3 * size_t(w)), m_aus(w)
+    {
+        m_tag[0] = m_tag[1] = m_tag[2] = -1;
+    }
+    const float *zeile(int y)
+    {
+        const int j = y >> 1;
+        if (y & 1)
+            nk_hoch_v_ungerade(horizontal(j), horizontal(qMin(j + 1, m_h2 - 1)), m_w, &m_aus[0]);
+        else
+            nk_hoch_v_gerade(horizontal(qMax(j - 1, 0)), horizontal(j),
+                             horizontal(qMin(j + 1, m_h2 - 1)), m_w, &m_aus[0]);
+        return &m_aus[0];
+    }
+private:
+    const float *horizontal(int j)
+    {
+        const int s = j % 3;
+        if (m_tag[s] != j) {
+            std::memcpy(&m_zeile[1], m_c + size_t(j) * m_w2, sizeof(float) * m_w2);
+            m_zeile[0] = m_zeile[1];
+            m_zeile[m_w2 + 1] = m_zeile[m_w2];
+            nk_hoch_h(&m_zeile[1], m_w2, m_w, &m_hz[s * size_t(m_w)]);
+            m_tag[s] = j;
+        }
+        return &m_hz[s * size_t(m_w)];
+    }
+    const float *m_c;
+    int m_w2, m_h2, m_w;
+    std::vector<float> m_zeile, m_hz, m_aus;
+    int m_tag[3];
+};
+
+typedef std::vector<std::vector<unsigned char> > Ebenen8;
+typedef std::vector<std::vector<unsigned short> > Ebenen16;
+
+// Laplace pyramid blend of the planes ein (w x h, 0..255) with the weights
+// gew (normalised to 65535 per pixel). gewHalb (optional): the weights one
+// level down, i.e. for the half-size colour planes.
+void fusionieren(const Ebenen8 &ein, const Ebenen16 &gew, int w, int h,
+                 std::vector<unsigned char> &aus, Ebenen16 *gewHalb)
+{
+    const int k = int(ein.size());
+    std::vector<int> ws(1, w), hs(1, h);
+    while (ws.size() < 12 && (qMin(ws.back(), hs.back()) > 8 || (gewHalb && ws.size() == 1))) {
+        ws.push_back((ws.back() + 1) / 2);
+        hs.push_back((hs.back() + 1) / 2);
+    }
+    const int L = int(ws.size()) - 1;
+    std::vector<std::vector<float> > akku(L + 1), g(L + 1), wg(L + 1);
+    for (int l = 0; l <= L; ++l)
+        akku[l].assign(size_t(ws[l]) * hs[l], 0.f);
+    for (int j = 0; j < k; ++j) {
+        for (int l = 1; l <= L; ++l) {
+            if (l == 1) {
+                runter(&ein[j][0], U8, w, h, g[1]);
+                runter(&gew[j][0], U16, w, h, wg[1]);
+            } else {
+                runter(&g[l - 1][0], F32, ws[l - 1], hs[l - 1], g[l]);
+                runter(&wg[l - 1][0], F32, ws[l - 1], hs[l - 1], wg[l]);
+            }
+        }
+        if (gewHalb) {
+            (*gewHalb)[j].resize(wg[1].size());
+            nk_f_zu_u16(&wg[1][0], int(wg[1].size()), &(*gewHalb)[j][0]);
+        }
+        if (L == 0) {
+            nk_band_u8(&akku[0][0], &ein[j][0], &gew[j][0], 0, w * h);
+            continue;
+        }
+        {
+            Hoch hoch(&g[1][0], ws[1], hs[1], w);
+            for (int y = 0; y < h; ++y) {
+                const size_t i = size_t(y) * w;
+                nk_band_u8(&akku[0][i], &ein[j][i], &gew[j][i], hoch.zeile(y), w);
+            }
+        }
+        for (int l = 1; l < L; ++l) {
+            Hoch hoch(&g[l + 1][0], ws[l + 1], hs[l + 1], ws[l]);
+            for (int y = 0; y < hs[l]; ++y) {
+                const size_t i = size_t(y) * ws[l];
+                nk_band_f(&akku[l][i], &g[l][i], &wg[l][i], hoch.zeile(y), ws[l]);
+            }
+        }
+        nk_band_f(&akku[L][0], &g[L][0], &wg[L][0], 0, int(akku[L].size()));
+    }
+    g.clear();
+    wg.clear();
+    aus.resize(size_t(w) * h);
+    for (int l = L - 1; l >= 0; --l) {
+        Hoch hoch(&akku[l + 1][0], ws[l + 1], hs[l + 1], ws[l]);
+        for (int y = 0; y < hs[l]; ++y) {
+            const size_t i = size_t(y) * ws[l];
+            if (l == 0)
+                nk_addieren_u8(&akku[0][i], hoch.zeile(y), w, &aus[i]);
+            else
+                nk_addieren(&akku[l][i], hoch.zeile(y), ws[l]);
+        }
+        akku[l + 1] = std::vector<float>();
+    }
+    if (L == 0) {
+        const std::vector<float> null(w, 0.f);
+        for (int y = 0; y < h; ++y)
+            nk_addieren_u8(&akku[0][size_t(y) * w], &null[0], w, &aus[size_t(y) * w]);
+    }
+}
+
+// Histogram equalisation: frames of different exposure become comparable
+// for the alignment (the order of brightnesses stays, the scale goes).
+std::vector<unsigned char> angleichTabelle(const std::vector<unsigned char> &y)
+{
+    std::vector<double> hist(256, 0.0);
+    for (size_t i = 0; i < y.size(); i += 3)
+        hist[y[i]] += 1.0;
+    std::vector<unsigned char> lut(256);
+    double summe = 0, gesamt = 0;
+    for (int v = 0; v < 256; ++v)
+        gesamt += hist[v];
+    for (int v = 0; v < 256; ++v) {
+        // middle of the bin, so a flat clipped area lands mid-range of its share
+        const double mitte = summe + 0.5 * hist[v];
+        summe += hist[v];
+        lut[v] = (unsigned char) qBound(0, int(255.0 * mitte / qMax(gesamt, 1.0) + 0.5), 255);
+    }
+    return lut;
+}
+
+QImage halbesGrau(const std::vector<unsigned char> &y, int w, int h,
+                  const std::vector<unsigned char> &lut)
+{
+    const int w2 = w / 2, h2 = h / 2;
+    QImage aus(w2, h2, QImage::Format_RGB32);
+    for (int j = 0; j < h2; ++j) {
+        const unsigned char *a = &y[size_t(2 * j) * w], *b = a + w;
+        QRgb *d = reinterpret_cast<QRgb *>(aus.scanLine(j));
+        for (int i = 0; i < w2; ++i) {
+            const int v = lut[(a[2 * i] + a[2 * i + 1] + b[2 * i] + b[2 * i + 1] + 2) >> 2];
+            d[i] = qRgb(v, v, v);
+        }
+    }
+    return aus;
+}
+
+// Mean difference of the equalised brightnesses, ref(x, y) against
+// bild(x + dx, y + dy), every 4th pixel of the inner part.
+double vergleich(const std::vector<unsigned char> &ref, const std::vector<unsigned char> &lr,
+                 const std::vector<unsigned char> &bild, const std::vector<unsigned char> &lb,
+                 int w, int h, int dx, int dy)
+{
+    const int rand = 32;
+    const int x0 = qMax(rand, rand - dx), x1 = qMin(w - rand, w - rand - dx);
+    const int y0 = qMax(rand, rand - dy), y1 = qMin(h - rand, h - rand - dy);
+    long long summe = 0, n = 0;
+    for (int y = y0; y < y1; y += 4) {
+        const unsigned char *a = &ref[size_t(y) * w], *b = &bild[size_t(y + dy) * w + dx];
+        for (int x = x0; x < x1; x += 4) {
+            summe += std::abs(int(lr[a[x]]) - int(lb[b[x]]));
+            ++n;
+        }
+    }
+    return n ? double(summe) / n : 1e18;
+}
+
+// p(x, y) = p(x + dx, y + dy), edges repeated
+template <typename T>
+void verschieben(std::vector<T> &p, int w, int h, int dx, int dy)
+{
+    if (dx == 0 && dy == 0)
+        return;
+    std::vector<T> neu(p.size());
+    const int x0 = klemmen(-dx, 0, w), x1 = klemmen(w - dx, 0, w);
+    for (int y = 0; y < h; ++y) {
+        const T *q = &p[size_t(klemmen(y + dy, 0, h - 1)) * w];
+        T *d = &neu[size_t(y) * w];
+        if (x1 > x0)
+            std::memcpy(d + x0, q + x0 + dx, sizeof(T) * (x1 - x0));
+        for (int x = 0; x < x0; ++x)
+            d[x] = q[klemmen(x + dx, 0, w - 1)];
+        for (int x = qMax(x1, x0); x < w; ++x)
+            d[x] = q[klemmen(x + dx, 0, w - 1)];
+    }
+    p.swap(neu);
+}
+
+// weight 0 where the shifted frame has no data
+void randNullen(std::vector<unsigned short> &g, int w, int h, int dx, int dy)
+{
+    for (int y = 0; y < h; ++y) {
+        unsigned short *d = &g[size_t(y) * w];
+        if (y + dy < 0 || y + dy >= h) {
+            std::memset(d, 0, sizeof(unsigned short) * w);
+            continue;
+        }
+        for (int x = 0; x < w; ++x)
+            if (x + dx < 0 || x + dx >= w)
+                d[x] = 0;
+    }
+}
+
+}  // namespace
+
+bool Belichtungsfusion::hinzufuegen(const unsigned char *rgb, int breite, int hoehe, int zeilenBytes)
+{
+    const int w = breite, h = hoehe;
+    if (w < 64 || h < 64 || (!m_y.empty() && (w != m_w || h != m_h)))
+        return false;
+    try {
+        static float lut[256];
+        static bool lutFertig = false;
+        if (!lutFertig) {
+            // Mertens' well-exposedness, sigma 0.2
+            for (int v = 0; v < 256; ++v) {
+                const double d = v / 255.0 - 0.5;
+                lut[v] = float(std::exp(-d * d / (2 * 0.2 * 0.2)));
+            }
+            lutFertig = true;
+        }
+        const int w2 = (w + 1) / 2, h2 = (h + 1) / 2;
+        std::vector<unsigned char> y(size_t(w) * h), cb(size_t(w2) * h2), cr(size_t(w2) * h2);
+        std::vector<unsigned short> g(size_t(w) * h);
+        std::vector<float> cb0(w), cr0(w), cb1(w), cr1(w);
+        for (int z = 0; z < h; z += 2) {
+            const size_t i = size_t(z) * w;
+            nk_rgb_ycc_zeile(rgb + size_t(z) * zeilenBytes, w, lut, &y[i], &cb0[0], &cr0[0], &g[i]);
+            if (z + 1 < h) {
+                nk_rgb_ycc_zeile(rgb + size_t(z + 1) * zeilenBytes, w, lut, &y[i + w], &cb1[0],
+                                 &cr1[0], &g[i + w]);
+            } else {
+                cb1 = cb0;
+                cr1 = cr0;
+            }
+            nk_halb_zeile(&cb0[0], &cb1[0], w, &cb[size_t(z / 2) * w2]);
+            nk_halb_zeile(&cr0[0], &cr1[0], w, &cr[size_t(z / 2) * w2]);
+        }
+        const std::vector<unsigned char> lut8 = angleichTabelle(y);
+        if (m_y.empty()) {
+            m_w = w;
+            m_h = h;
+            m_referenz = halbesGrau(y, w, h, lut8);
+            m_refLut = lut8;
+        } else {
+            // coarse on half size, then +-1 px on full size
+            int dx = 0, dy = 0;
+            const bool passt = verschiebungFinden(m_referenz, halbesGrau(y, w, h, lut8), &dx, &dy);
+            int bx = 2 * dx, by = 2 * dy;
+            double bester = 1e18;
+            for (int j = -1; j <= 1; ++j)
+                for (int i = -1; i <= 1; ++i) {
+                    const double a = vergleich(m_y[0], m_refLut, y, lut8, w, h,
+                                               2 * dx + i, 2 * dy + j);
+                    if (a < bester) {
+                        bester = a;
+                        bx = 2 * dx + i;
+                        by = 2 * dy + j;
+                    }
+                }
+            qWarning("nachtkamera: HDR-Bild %d versetzt um %d,%d (Abweichung %.1f%s)",
+                     int(m_y.size()) + 1, bx, by, bester, passt ? "" : ", unsicher");
+            verschieben(y, w, h, bx, by);
+            verschieben(g, w, h, bx, by);
+            randNullen(g, w, h, bx, by);
+            const int hx = bx >= 0 ? (bx + 1) / 2 : -((1 - bx) / 2);
+            const int hy = by >= 0 ? (by + 1) / 2 : -((1 - by) / 2);
+            verschieben(cb, w2, h2, hx, hy);
+            verschieben(cr, w2, h2, hx, hy);
+        }
+        m_y.push_back(std::vector<unsigned char>());
+        m_y.back().swap(y);
+        m_cb.push_back(std::vector<unsigned char>());
+        m_cb.back().swap(cb);
+        m_cr.push_back(std::vector<unsigned char>());
+        m_cr.back().swap(cr);
+        m_gew.push_back(std::vector<unsigned short>());
+        m_gew.back().swap(g);
+        return true;
+    } catch (const std::bad_alloc &) {
+        qWarning("nachtkamera: HDR: kein Speicher für Bild %d", int(m_y.size()) + 1);
+        return false;
+    }
+}
+
+QImage Belichtungsfusion::ergebnis(double saettigung)
+{
+    QImage aus;
+    const int k = int(m_y.size()), w = m_w, h = m_h;
+    if (k == 0)
+        return aus;
+    try {
+        {
+            std::vector<unsigned short *> z(k);
+            std::vector<float> summe(w);
+            for (int y = 0; y < h; ++y) {
+                for (int j = 0; j < k; ++j)
+                    z[j] = &m_gew[j][size_t(y) * w];
+                nk_gewichte_normieren(&z[0], k, w, &summe[0]);
+            }
+        }
+        const int w2 = (w + 1) / 2, h2 = (h + 1) / 2;
+        Ebenen16 gewHalb(k);
+        std::vector<unsigned char> y, cb, cr;
+        fusionieren(m_y, m_gew, w, h, y, &gewHalb);
+        Ebenen8().swap(m_y);
+        Ebenen16().swap(m_gew);
+        fusionieren(m_cb, gewHalb, w2, h2, cb, 0);
+        Ebenen8().swap(m_cb);
+        fusionieren(m_cr, gewHalb, w2, h2, cr, 0);
+        Ebenen8().swap(m_cr);
+        aus = QImage(w, h, QImage::Format_RGB32);
+        if (aus.isNull())
+            return aus;
+        for (int z = 0; z < h; ++z)
+            nk_ycc_rgb_zeile(&y[size_t(z) * w], &cb[size_t(z / 2) * w2], &cr[size_t(z / 2) * w2],
+                             w, float(saettigung), reinterpret_cast<uint32_t *>(aus.scanLine(z)));
+    } catch (const std::bad_alloc &) {
+        qWarning("nachtkamera: HDR: kein Speicher für die Fusion");
+        aus = QImage();
+    }
+    Ebenen8().swap(m_y);
+    Ebenen8().swap(m_cb);
+    Ebenen8().swap(m_cr);
+    Ebenen16().swap(m_gew);
+    m_referenz = QImage();
+    return aus;
 }
 
 }  // namespace Bildarbeit

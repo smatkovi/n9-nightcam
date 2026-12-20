@@ -29,6 +29,10 @@ const int TAG_ZEIT = 33333;                 // Tag: gain 1 up to 1/30 s,
 const float TAG_GAIN = 4.0f;                //   then gain up to 4,
 const int TAG_MAX_ZEIT = 66667;             //   then up to 1/15 s, then more gain
 const int SCHAERFE_B = 16, SCHAERFE_H = 12; // sharpness map cells
+// HDR: the bracket around the metered exposure, reference first
+const double HDR_REIHE[] = { 1.0, 0.25, 4.0 };
+const int HDR_BILDER = 3;
+const double HDR_SAETTIGUNG = 1.1;          // fusion flattens the colour a little
 
 void aufrufen(QObject *ziel, const char *methode)
 {
@@ -128,6 +132,7 @@ struct Arbeit {
     bool entwickeln;            // raw path (dark): planes -> Bildarbeit::entwickeln
     bool entrauschen;           // normal path: FCam denoise (off at low gain: it blurs)
     FCam::Frame bild;           // normal path: demosaic this frame
+    std::vector<FCam::Frame> reihe;  // HDR: the bracket, reference first
     Bildarbeit::Ebenen ebenen;  // raw path
     FCam::Frame roh;            // keep as DNG (invalid = no)
     QString ziel;
@@ -161,6 +166,18 @@ void fertigstellen(Arbeit a)
         else
             aus = Bildarbeit::entwickeln(a.ebenen, 12, 1, qBound(0.08, 0.40 * k, 0.6), 0.7);
         a.ebenen = Bildarbeit::Ebenen();
+    } else if (!a.reihe.empty()) {
+        Bildarbeit::Belichtungsfusion fusion;
+        for (size_t i = 0; i < a.reihe.size(); ++i) {
+            const bool rauschfilter = a.reihe[i].gain() > 2.0f;
+            FCam::Image rgb = FCam::demosaic(a.reihe[i], 50.0f, rauschfilter, 0, 2.2f);
+            a.reihe[i] = FCam::Frame();
+            if (rgb.valid()
+                && !fusion.hinzufuegen(rgb(0, 0), rgb.width(), rgb.height(), rgb.bytesPerRow()))
+                qWarning("nachtkamera: HDR-Bild %d nicht verwendet", int(i) + 1);
+            qWarning("nachtkamera: HDR-Bild %d entwickelt nach %d ms", int(i) + 1, uhr.elapsed());
+        }
+        aus = fusion.ergebnis(HDR_SAETTIGUNG);
     } else if (a.bild.valid()) {
         FCam::Image rgb = FCam::demosaic(a.bild, 50.0f, a.entrauschen, 0, 2.2f);
         a.bild = FCam::Frame();
@@ -249,6 +266,7 @@ private:
         bool entwickeln;
     };
     Plan planen(const Einstellungen &e) const;
+    void tagBelichtung(double gesamt, int *zeit, float *gain) const;
     void fokusStarten(float fx, float fy);
     void fokusSchritt(const FCam::Frame &f);
     void aufnehmen(const Einstellungen &e, const QString &name);
@@ -300,6 +318,21 @@ private:
     Einstellungen m_wartendeEinst;
 };
 
+// Tag and HDR: exposure x gain gesamt split for the lowest noise, but not
+// so long that the hand blurs it.
+void KameraFaden::tagBelichtung(double gesamt, int *zeit, float *gain) const
+{
+    const FCam::Sensor *s = m_sensor;
+    int z = int(qBound(double(s->minExposure()), gesamt, double(TAG_ZEIT)));
+    float g = float(gesamt / z);
+    if (g > TAG_GAIN) {
+        z = qMax(s->minExposure(), int(qMin(gesamt / TAG_GAIN, double(TAG_MAX_ZEIT))));
+        g = float(gesamt / z);
+    }
+    *zeit = z;
+    *gain = qBound(1.0f, g, s->maxGain());
+}
+
 KameraFaden::Plan KameraFaden::planen(const Einstellungen &e) const
 {
     Plan p;
@@ -317,23 +350,17 @@ KameraFaden::Plan KameraFaden::planen(const Einstellungen &e) const
         grenze = e.hand ? NACHT_HAND_MAX_ZEIT : NACHT_MAX_ZEIT;
     p.zeit = int(qBound(double(s->minExposure()), gesamt, double(grenze)));
     p.gain = float(qBound(1.0, gesamt / p.zeit, double(maxGain)));
-    if (e.modus == Kamera::Tag) {
-        // lowest noise first, but not so long that the hand blurs it
-        p.zeit = int(qBound(double(s->minExposure()), gesamt, double(TAG_ZEIT)));
-        p.gain = float(gesamt / p.zeit);
-        if (p.gain > TAG_GAIN) {
-            p.zeit = int(qMin(gesamt / TAG_GAIN, double(TAG_MAX_ZEIT)));
-            p.gain = float(gesamt / p.zeit);
-        }
-        p.gain = qBound(1.0f, p.gain, maxGain);
-    }
+    if (e.modus == Kamera::Tag || e.modus == Kamera::Hdr)
+        tagBelichtung(gesamt, &p.zeit, &p.gain);
     const bool manuell = e.zeitManuell > 0
         && (e.modus == Kamera::Auto || e.modus == Kamera::Tag || e.modus == Kamera::Nacht);
     if (manuell) {
         p.zeit = qBound(s->minExposure(), e.zeitManuell, s->maxExposure());
         p.gain = float(qBound(1.0, gesamt / p.zeit, double(maxGain)));
     }
-    if (e.modus == Kamera::Nacht) {
+    if (e.modus == Kamera::Hdr) {
+        p.bilder = HDR_BILDER;      // never the raw path: the bracket covers the dark
+    } else if (e.modus == Kamera::Nacht) {
         p.bilder = qBound(1, e.bilder, 12);
         p.entwickeln = true;
     } else if (e.modus == Kamera::SportNacht) {
@@ -411,7 +438,7 @@ void KameraFaden::run()
             // The still modes focus first, unless already sharp; the sport
             // modes fire at once (the train does not wait).
             const bool scharfStellen = (e.modus == Kamera::Auto || e.modus == Kamera::Nacht
-                                        || e.modus == Kamera::Tag)
+                                        || e.modus == Kamera::Tag || e.modus == Kamera::Hdr)
                 && m_fokusStand != 2;
             // In the dark the sharpness map is mostly noise and the sweep
             // lands anywhere (night pictures came out with lights as discs):
@@ -604,6 +631,16 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     shot.frameTime = qMax(p.zeit + 1000, s->minFrameTime());
     shot.image = FCam::Image(gross, FCam::RAW, FCam::Image::AutoAllocate);
     std::vector<FCam::Shot> shots(p.bilder, shot);
+    const bool hdr = e.modus == Kamera::Hdr;
+    if (hdr) {
+        const double gesamt = double(p.zeit) * p.gain;
+        for (int i = 0; i < p.bilder; ++i) {
+            tagBelichtung(gesamt * HDR_REIHE[i], &shots[i].exposure, &shots[i].gain);
+            shots[i].frameTime = qMax(shots[i].exposure + 1000, s->minFrameTime());
+            qWarning("nachtkamera: HDR-Reihe %d: %d us, Gain %.2f", i + 1, shots[i].exposure,
+                     shots[i].gain);
+        }
+    }
     s->stopStreaming();
     s->capture(shots);
     if (p.bilder > 1)
@@ -624,7 +661,8 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     uhr.start();
     while (bekommen < p.bilder) {
         // first frame: pipeline switch to full resolution as well
-        FCam::Frame f = warteAufBild(shot.frameTime / 1000 + (bekommen == 0 ? 6000 : 3000));
+        const int bildZeit = shots[qMin(bekommen, p.bilder - 1)].frameTime;
+        FCam::Frame f = warteAufBild(bildZeit / 1000 + (bekommen == 0 ? 6000 : 3000));
         if (!f.valid()) {
             qWarning("nachtkamera: Bild %d kam nicht (%s)", bekommen + 1,
                      haltGewuenscht() ? "abgebrochen" : "Zeitüberschreitung");
@@ -642,7 +680,9 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
                  uhr.elapsed(), f.exposure(), p.zeit, f.gain());
         if (bekommen == 1 && e.originale)
             a.roh = f;
-        if (p.entwickeln) {
+        if (hdr) {
+            a.reihe.push_back(f);
+        } else if (p.entwickeln) {
             Bildarbeit::Ebenen ebenen;
             Bildarbeit::rohHalbieren(reinterpret_cast<const unsigned short *>(img(0, 0)),
                                      img.width(), img.height(), img.bytesPerRow(),
@@ -671,12 +711,14 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
 
     // frames still queued (stopped early): out of the pipeline
     while (s->shotsPending() > 0 || s->framesPending() > 0) {
-        FCam::Frame rest = warteAufBild(shot.frameTime / 1000 + 2000);
+        FCam::Frame rest = warteAufBild(shots.back().frameTime / 1000 + 2000);
         if (!rest.valid())
             break;
     }
+    if (hdr)
+        a.bilder = int(a.reihe.size());
     const bool ok = bekommen > 0 && !haltGewuenscht()
-        && (p.entwickeln ? !a.ebenen.leer() : a.bild.valid());
+        && (hdr ? !a.reihe.empty() : (p.entwickeln ? !a.ebenen.leer() : a.bild.valid()));
     ereignisseLeeren("Aufnahme");
     aufrufen(m_kamera, "aufnahmeFertig", ok);
     if (ok)
@@ -695,7 +737,7 @@ Kamera::Kamera(QDeclarativeItem *parent)
     setFlag(QGraphicsItem::ItemHasNoContents, false);
 
     QSettings s;
-    m_modus = qBound(0, s.value(QLatin1String("modus"), int(Auto)).toInt(), 4);
+    m_modus = qBound(0, s.value(QLatin1String("modus"), int(Auto)).toInt(), 5);
     m_ev = qBound(-2.0, s.value(QLatin1String("ev"), 0.0).toDouble(), 2.0);
     m_zeitNenner = s.value(QLatin1String("zeitNenner"), 60).toInt();
     m_bilderProFoto = s.value(QLatin1String("bilderProFoto"), 5).toInt();
@@ -734,7 +776,7 @@ QString Kamera::basisName()
 
 void Kamera::setModus(int m)
 {
-    m = qBound(0, m, 4);
+    m = qBound(0, m, 5);
     if (m == m_modus)
         return;
     m_modus = m;

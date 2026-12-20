@@ -1,10 +1,11 @@
 # Nachtkamera — sport and night camera for the Nokia N9
 
-A camera app for MeeGo Harmattan (Nokia N9, N950) with four modes:
+A camera app for MeeGo Harmattan (Nokia N9, N950) with six modes:
 
 | Mode | What it does |
 |---|---|
 | **Tag** (day) | Lowest noise for daylight: gain 1 up to 1/30 s, then gain up to 4x, then up to 1/15 s, then more gain. Full resolution through FCam's demosaic; its denoiser only above 2x gain (it softens fine detail). |
+| **HDR** | A bracket of three full-resolution frames (−2, 0, +2 EV around the metered exposure, each split like Tag), developed by FCam's demosaic and blended by exposure fusion (Mertens, Kautz, Van Reeth 2007): every frame is weighted per pixel by how well exposed it is there and the frames are mixed band by band on Laplace pyramids, so the sky comes from the dark frame and the shadows from the bright one without seams. Frames are aligned to the reference (shift only, histogram-equalised brightness, coarse on half size, then ±1 px). No deghosting: things that move between the frames can show twice. |
 | **Auto** | Exposure from the viewfinder metering (±2 EV), at most 1/15 s, then gain. Full resolution through FCam's demosaic; if even full gain is not enough, the raw path of the night modes. |
 | **Sport** | At most 1/250 s, the rest as gain: for moving subjects, e.g. out of a train window. Fires at once, without waiting for the autofocus. |
 | **Sport Nacht** (sport night) | Fixed short exposure (1/30, 1/60 or 1/125 s) with the gain the scene needs (up to 32x), then developed from the raw data: 2x2 Bayer binning, colour noise smoothed, grey-world white balance, levels and gamma. 1640x1232. |
@@ -76,7 +77,7 @@ Needs the QtSDK with MADDE and the Harmattan sysroot under `~/QtSDK`,
 `fcam-ref/` (git-ignored).
 
 The pixel loops (binning, hot pixels, stacking, colour smoothing, levels,
-DNG conversion) live in `src/kern/nk_kerne.c`, plain C99 built with a
+DNG conversion, the pyramids of the HDR fusion) live in `src/kern/nk_kerne.c`, plain C99 built with a
 current GCC and NEON (`-O3 -ffast-math -ftree-vectorize -mfpu=neon`): the
 SDK's GCC 4.4 leaves float maths on the Cortex-A8's slow, non-pipelined VFP
 and hardly vectorises. Both compilers use the hard-float calling convention
@@ -97,6 +98,7 @@ On the PC (desktop Qt 4.8 from the QtSDK):
 tools/test-bildarbeit.sh hell IN.png OUT.png             # sport night processing
 tools/test-bildarbeit.sh stapel OUT.png A.png B.png ...  # night stacking
 tools/test-bildarbeit.sh roh nacht OUT.png 3280 2464 A.u16 B.u16 ...  # raw development
+tools/test-bildarbeit.sh hdr OUT.png REF.png DARK.png BRIGHT.png   # exposure fusion (absolute paths)
 tools/probe.sh BACKGROUND.png OUT.png [mode] [busy]      # screenshot of the UI with a fake camera
 ```
 

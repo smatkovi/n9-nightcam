@@ -60,6 +60,58 @@ void nk_mal_klemmen(float *p, int n, float f, float grenze);
 void nk_u16_zeile(const float *r, const float *g, const float *b, int n, float f,
                   uint16_t *aus);
 
+/* --- exposure fusion (HDR mode) --------------------------------------------
+ * Mertens, Kautz, Van Reeth 2007: every frame gets a weight per pixel (how
+ * well exposed it is there), the frames are blended band by band on Laplace
+ * pyramids so the seams between them vanish. The pyramid filter is the
+ * 5-tap binomial (1 4 6 4 1)/16. Row kernels; the planes and their
+ * memory belong to the caller. */
+
+/* One row of RGB24 (FCam's demosaic) to brightness y (0..255), colour
+ * differences cb/cr (around 0) and the exposure weight 0..65535: product
+ * over the channels of gew_lut[value] (256 floats, 0..1). */
+void nk_rgb_ycc_zeile(const uint8_t *rgb, int n, const float *gew_lut,
+                      uint8_t *y, float *cb, float *cr, uint16_t *gew);
+
+/* Two full rows of a colour difference -> one half-width row (2x2 mean,
+ * +128, 0..255). n: full width; aus: (n+1)/2. */
+void nk_halb_zeile(const float *a, const float *b, int n, uint8_t *aus);
+
+/* Weights of k frames made to sum to 65535 per pixel (each +1 first, so a
+ * pixel no frame exposes well gets the plain mean). summe: n floats. */
+void nk_gewichte_normieren(uint16_t *const *gew, int k, int n, float *summe);
+
+void nk_u8_zu_f(const uint8_t *q, int n, float *aus);
+void nk_u16_zu_f(const uint16_t *q, int n, float *aus);
+/* rounded, 0..65535 */
+void nk_f_zu_u16(const float *q, int n, uint16_t *aus);
+
+/* Pyramid down, horizontal: aus[i] = binomial around p[2i]; p[-2] .. p[2*n2+1]
+ * must be readable (edges repeated by the caller). */
+void nk_runter_h(const float *p, int n2, float *aus);
+/* Pyramid down, vertical: binomial of five rows. */
+void nk_runter_v(const float *r0, const float *r1, const float *r2, const float *r3,
+                 const float *r4, int n, float *aus);
+/* Pyramid up, horizontal: coarse row c (c[-1] .. c[n2] readable) to n fine
+ * pixels: even (c[i-1] + 6c[i] + c[i+1]) / 8, odd (c[i] + c[i+1]) / 2. */
+void nk_hoch_h(const float *c, int n2, int n, float *aus);
+/* Pyramid up, vertical: even fine rows (a + 6b + c) / 8, odd ones (a + b) / 2. */
+void nk_hoch_v_gerade(const float *a, const float *b, const float *c, int n, float *aus);
+void nk_hoch_v_ungerade(const float *a, const float *b, int n, float *aus);
+
+/* Blend steps: akku += gew / 65535 * (q - e). e = NULL: without the
+ * expanded coarser level (the coarsest band). */
+void nk_band_u8(float *akku, const uint8_t *q, const uint16_t *gew, const float *e, int n);
+void nk_band_f(float *akku, const float *q, const float *gew, const float *e, int n);
+/* Collapse: akku += e; the finest level straight to 0..255. */
+void nk_addieren(float *akku, const float *e, int n);
+void nk_addieren_u8(const float *akku, const float *e, int n, uint8_t *aus);
+
+/* Brightness plus half-width colour differences (as nk_halb_zeile wrote
+ * them) back to 0xffRRGGBB, colour scaled by saettigung. */
+void nk_ycc_rgb_zeile(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int n,
+                      float saettigung, uint32_t *aus);
+
 #ifdef __cplusplus
 }
 #endif

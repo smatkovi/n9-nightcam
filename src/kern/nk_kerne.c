@@ -240,3 +240,172 @@ void nk_u16_zeile(const float *R r, const float *R g, const float *R b, int n, f
         aus[3 * x + 2] = (uint16_t) q2;
     }
 }
+
+/* --- exposure fusion ------------------------------------------------------- */
+
+void nk_rgb_ycc_zeile(const uint8_t *R rgb, int n, const float *R gew_lut,
+                      uint8_t *R y, float *R cb, float *R cr, uint16_t *R gew)
+{
+    for (int x = 0; x < n; ++x) {
+        const float r = rgb[3 * x], g = rgb[3 * x + 1], b = rgb[3 * x + 2];
+        const float l = 0.299f * r + 0.587f * g + 0.114f * b;
+        y[x] = (uint8_t) (l + 0.5f);
+        cb[x] = 0.564f * (b - l);
+        cr[x] = 0.713f * (r - l);
+    }
+    /* table look-ups: not vectorised, kept out of the loop above */
+    for (int x = 0; x < n; ++x)
+        gew[x] = (uint16_t) (65535.f * gew_lut[rgb[3 * x]] * gew_lut[rgb[3 * x + 1]]
+                             * gew_lut[rgb[3 * x + 2]]);
+}
+
+void nk_halb_zeile(const float *R a, const float *R b, int n, uint8_t *R aus)
+{
+    const int n2 = n / 2;
+    for (int i = 0; i < n2; ++i) {
+        const float v = 128.5f + 0.25f * (a[2 * i] + a[2 * i + 1] + b[2 * i] + b[2 * i + 1]);
+        aus[i] = (uint8_t) fmin_(fmax_(v, 0.f), 255.f);
+    }
+    if (n & 1) {
+        const float v = 128.5f + 0.5f * (a[n - 1] + b[n - 1]);
+        aus[n2] = (uint8_t) fmin_(fmax_(v, 0.f), 255.f);
+    }
+}
+
+void nk_gewichte_normieren(uint16_t *const *gew, int k, int n, float *R summe)
+{
+    for (int x = 0; x < n; ++x)
+        summe[x] = 0.f;
+    for (int j = 0; j < k; ++j) {
+        const uint16_t *R w = gew[j];
+        for (int x = 0; x < n; ++x)
+            summe[x] += (float) w[x] + 1.f;
+    }
+    for (int x = 0; x < n; ++x)
+        summe[x] = 65535.f / summe[x];
+    for (int j = 0; j < k; ++j) {
+        uint16_t *R w = gew[j];
+        for (int x = 0; x < n; ++x)
+            w[x] = (uint16_t) fmin_(((float) w[x] + 1.f) * summe[x] + 0.5f, 65535.f);
+    }
+}
+
+void nk_u8_zu_f(const uint8_t *R q, int n, float *R aus)
+{
+    for (int x = 0; x < n; ++x)
+        aus[x] = q[x];
+}
+
+void nk_u16_zu_f(const uint16_t *R q, int n, float *R aus)
+{
+    for (int x = 0; x < n; ++x)
+        aus[x] = q[x];
+}
+
+void nk_f_zu_u16(const float *R q, int n, uint16_t *R aus)
+{
+    for (int x = 0; x < n; ++x)
+        aus[x] = (uint16_t) fmin_(fmax_(q[x] + 0.5f, 0.f), 65535.f);
+}
+
+void nk_runter_h(const float *R p, int n2, float *R aus)
+{
+    for (int i = 0; i < n2; ++i)
+        aus[i] = 0.0625f * (p[2 * i - 2] + p[2 * i + 2])
+               + 0.25f * (p[2 * i - 1] + p[2 * i + 1]) + 0.375f * p[2 * i];
+}
+
+void nk_runter_v(const float *R r0, const float *R r1, const float *R r2, const float *R r3,
+                 const float *R r4, int n, float *R aus)
+{
+    for (int x = 0; x < n; ++x)
+        aus[x] = 0.0625f * (r0[x] + r4[x]) + 0.25f * (r1[x] + r3[x]) + 0.375f * r2[x];
+}
+
+void nk_hoch_h(const float *R c, int n2, int n, float *R aus)
+{
+    const int paare = n / 2;     /* fine pixels 2i and 2i+1, both inside */
+    (void) n2;
+    for (int i = 0; i < paare; ++i) {
+        aus[2 * i] = 0.125f * (c[i - 1] + c[i + 1]) + 0.75f * c[i];
+        aus[2 * i + 1] = 0.5f * (c[i] + c[i + 1]);
+    }
+    if (n & 1) {
+        const int i = paare;
+        aus[2 * i] = 0.125f * (c[i - 1] + c[i + 1]) + 0.75f * c[i];
+    }
+}
+
+void nk_hoch_v_gerade(const float *R a, const float *R b, const float *R c, int n, float *R aus)
+{
+    for (int x = 0; x < n; ++x)
+        aus[x] = 0.125f * (a[x] + c[x]) + 0.75f * b[x];
+}
+
+void nk_hoch_v_ungerade(const float *R a, const float *R b, int n, float *R aus)
+{
+    for (int x = 0; x < n; ++x)
+        aus[x] = 0.5f * (a[x] + b[x]);
+}
+
+void nk_band_u8(float *R akku, const uint8_t *R q, const uint16_t *R gew, const float *R e, int n)
+{
+    const float k = 1.f / 65535.f;
+    if (e) {
+        for (int x = 0; x < n; ++x)
+            akku[x] += k * (float) gew[x] * ((float) q[x] - e[x]);
+    } else {
+        for (int x = 0; x < n; ++x)
+            akku[x] += k * (float) gew[x] * (float) q[x];
+    }
+}
+
+void nk_band_f(float *R akku, const float *R q, const float *R gew, const float *R e, int n)
+{
+    const float k = 1.f / 65535.f;
+    if (e) {
+        for (int x = 0; x < n; ++x)
+            akku[x] += k * gew[x] * (q[x] - e[x]);
+    } else {
+        for (int x = 0; x < n; ++x)
+            akku[x] += k * gew[x] * q[x];
+    }
+}
+
+void nk_addieren(float *R akku, const float *R e, int n)
+{
+    for (int x = 0; x < n; ++x)
+        akku[x] += e[x];
+}
+
+void nk_addieren_u8(const float *R akku, const float *R e, int n, uint8_t *R aus)
+{
+    for (int x = 0; x < n; ++x)
+        aus[x] = (uint8_t) fmin_(fmax_(akku[x] + e[x] + 0.5f, 0.f), 255.f);
+}
+
+static inline uint32_t ycc_pixel(float l, float u, float v)
+{
+    const float r = fmin_(fmax_(l + 1.402f * v + 0.5f, 0.f), 255.f);
+    const float g = fmin_(fmax_(l - 0.344f * u - 0.714f * v + 0.5f, 0.f), 255.f);
+    const float b = fmin_(fmax_(l + 1.772f * u + 0.5f, 0.f), 255.f);
+    return 0xff000000u | ((uint32_t) r << 16) | ((uint32_t) g << 8) | (uint32_t) b;
+}
+
+void nk_ycc_rgb_zeile(const uint8_t *R y, const uint8_t *R cb, const uint8_t *R cr, int n,
+                      float saettigung, uint32_t *R aus)
+{
+    /* in pairs that share their colour, so the loop has no index halving */
+    const int paare = n / 2;
+    for (int i = 0; i < paare; ++i) {
+        const float u = saettigung * ((float) cb[i] - 128.f);
+        const float v = saettigung * ((float) cr[i] - 128.f);
+        aus[2 * i] = ycc_pixel(y[2 * i], u, v);
+        aus[2 * i + 1] = ycc_pixel(y[2 * i + 1], u, v);
+    }
+    if (n & 1) {
+        const float u = saettigung * ((float) cb[paare] - 128.f);
+        const float v = saettigung * ((float) cr[paare] - 128.f);
+        aus[n - 1] = ycc_pixel(y[n - 1], u, v);
+    }
+}

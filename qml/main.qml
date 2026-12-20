@@ -10,9 +10,9 @@ Rectangle {
     height: 480
     color: "black"
 
-    property variant modusNamen: ["Auto", "Sport", "Sport\nNacht", "Nacht", "Tag"]
+    property variant modusNamen: ["Auto", "Sport", "Sport\nNacht", "Nacht", "Tag", "HDR"]
     // order of the mode buttons (values of Kamera.modus)
-    property variant modusReihe: [4, 0, 1, 2, 3]
+    property variant modusReihe: [4, 5, 0, 1, 2, 3]
     property bool zeitWaehlbar: kam.modus == 0 || kam.modus == 3 || kam.modus == 4
     property variant zeiten: [0, 1000, 2000, 4000, 8000, 16667, 33333, 66667, 125000, 250000, 500000, 1000000]
     function zeitName(us) {
@@ -27,7 +27,8 @@ Rectangle {
         kam.bilderProFoto + " Bilder werden übereinandergelegt. "
             + (kam.ausDerHand ? "Aus der Hand: kurze Einzelbilder, möglichst ruhig halten."
                               : "Handy ruhig auflegen."),
-        "Tageslicht: geringste Verstärkung, volle Auflösung, Rauschfilter nur bei Bedarf"
+        "Tageslicht: geringste Verstärkung, volle Auflösung, Rauschfilter nur bei Bedarf",
+        "3 Belichtungen (−2, 0, +2) zu einem Bild: heller Himmel und dunkle Schatten zugleich. Ruhig halten."
     ]
 
     Kamera {
@@ -110,7 +111,7 @@ Rectangle {
             Rectangle {
                 property int modus: modelData
                 width: 104
-                height: 66
+                height: 62
                 radius: 12
                 color: kam.modus == modus ? "#e6e8412f" : "#99000000"
                 border.width: 2

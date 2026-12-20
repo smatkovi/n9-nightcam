@@ -16,7 +16,7 @@ class Kamera : public QDeclarativeItem
 {
     Q_OBJECT
     Q_ENUMS(Modus)
-    // 0 Auto, 1 Sport, 2 Sport Nacht, 3 Nacht, 4 Tag (see enum Modus)
+    // 0 Auto, 1 Sport, 2 Sport Nacht, 3 Nacht, 4 Tag, 5 HDR (see enum Modus)
     Q_PROPERTY(int modus READ modus WRITE setModus NOTIFY modusChanged)
     // exposure compensation in EV, -2..+2 (Auto, Sport, Nacht)
     Q_PROPERTY(qreal ev READ ev WRITE setEv NOTIFY evChanged)
@@ -41,7 +41,7 @@ class Kamera : public QDeclarativeItem
     Q_PROPERTY(int fokus READ fokus NOTIFY fokusChanged)  // 0 none, 1 searching, 2 sharp, 3 failed
 
 public:
-    enum Modus { Auto = 0, Sport = 1, SportNacht = 2, Nacht = 3, Tag = 4 };
+    enum Modus { Auto = 0, Sport = 1, SportNacht = 2, Nacht = 3, Tag = 4, Hdr = 5 };
 
     explicit Kamera(QDeclarativeItem *parent = 0);
     ~Kamera();

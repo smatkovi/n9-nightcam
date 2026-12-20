@@ -4,6 +4,8 @@
 //   tools/test-bildarbeit.sh roh sport|nacht OUT.jpg W H IN1.u16 [IN2.u16 ...]
 //       raw RGGB frames as plain little-endian 16 bit dumps (black level removed);
 //       STAPEL=out.dng also writes the linear planes as the app's _stapel.dng
+//   tools/test-bildarbeit.sh hdr OUT.jpg REF.jpg IN2.jpg ...
+//       exposure fusion of a bracketed series, REF first (SAETTIGUNG=1.1)
 #include <QCoreApplication>
 #include <QImage>
 #include <QStringList>
@@ -39,6 +41,33 @@ int main(int argc, char **argv)
         bool ok = Bildarbeit::verschiebungFinden(QImage(a[2]).convertToFormat(QImage::Format_RGB32),
                                                  QImage(a[3]).convertToFormat(QImage::Format_RGB32), &dx, &dy);
         printf("versatz ok=%d dx=%d dy=%d (%d ms)\n", ok, dx, dy, t.elapsed());
+        return 0;
+    }
+    if (a.size() >= 4 && a[1] == "hdr") {
+        Bildarbeit::Belichtungsfusion fusion;
+        for (int i = 3; i < a.size(); ++i) {
+            QImage b = QImage(a[i]).convertToFormat(QImage::Format_RGB32);
+            std::vector<unsigned char> rgb(size_t(b.width()) * b.height() * 3);
+            for (int y = 0; y < b.height(); ++y) {
+                const QRgb *s = reinterpret_cast<const QRgb *>(b.constScanLine(y));
+                unsigned char *d = &rgb[size_t(y) * b.width() * 3];
+                for (int x = 0; x < b.width(); ++x) {
+                    d[3 * x] = qRed(s[x]);
+                    d[3 * x + 1] = qGreen(s[x]);
+                    d[3 * x + 2] = qBlue(s[x]);
+                }
+            }
+            QTime t1;
+            t1.start();
+            bool ok = fusion.hinzufuegen(&rgb[0], b.width(), b.height(), b.width() * 3);
+            printf("frame %d %s (%d ms)\n", i - 2, ok ? "added" : "REJECTED", t1.elapsed());
+        }
+        const QByteArray sat = qgetenv("SAETTIGUNG");
+        QTime t2;
+        t2.start();
+        QImage aus = fusion.ergebnis(sat.isEmpty() ? 1.1 : sat.toDouble());
+        printf("fusion %dx%d in %d ms (total %d ms)\n", aus.width(), aus.height(), t2.elapsed(), t.elapsed());
+        if (aus.isNull() || !aus.save(a[2], 0, 92)) { printf("saving failed\n"); return 1; }
         return 0;
     }
     if (a.size() >= 7 && a[1] == "roh") {

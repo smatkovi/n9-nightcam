@@ -75,6 +75,29 @@ private:
 // white: what the alignment compares.
 QImage helligkeitsBild(const Ebenen &e);
 
+// "HDR": a bracketed series blended by exposure fusion (Mertens et al.):
+// from every frame the parts it exposes well, mixed band by band on Laplace
+// pyramids so no seams show. Frames come as RGB24 rows (FCam's demosaic);
+// the first one is the reference the others are aligned to (shift only).
+// Keeps brightness, half-size colour and weights of each frame (~5 bytes
+// per pixel), the fusion needs ~8 more bytes per pixel while it runs.
+class Belichtungsfusion {
+public:
+    Belichtungsfusion() : m_w(0), m_h(0) {}
+    // false: size differs from the first frame, or out of memory
+    bool hinzufuegen(const unsigned char *rgb, int breite, int hoehe, int zeilenBytes);
+    int bilder() const { return int(m_y.size()); }
+    // The fused picture, colour scaled by saettigung; empties the object.
+    // Null when nothing was added or memory ran out.
+    QImage ergebnis(double saettigung);
+private:
+    int m_w, m_h;
+    std::vector<std::vector<unsigned char> > m_y, m_cb, m_cr;
+    std::vector<std::vector<unsigned short> > m_gew;
+    QImage m_referenz;                  // alignment: equalised half-size brightness
+    std::vector<unsigned char> m_refLut;
+};
+
 struct Ergebnis {
     bool ok;
     QString fehler;     // human readable, German (shown in the app)
