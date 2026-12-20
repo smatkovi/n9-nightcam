@@ -1,4 +1,5 @@
 #include "Bildarbeit.h"
+#include "kern/nk_kerne.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -108,41 +109,13 @@ QImage laden(const QString &datei)
 
 namespace {
 
-// Two passes of a box blur ~ a gaussian, in place.
+// Two passes of a box blur ~ a gaussian, in place (NEON kernel).
 void kastenWeichF(std::vector<float> &e, int w, int h, int r)
 {
     if (r <= 0)
         return;
-    std::vector<float> t(e.size());
-    const float fenster = 2.f * r + 1.f;
-    for (int durchgang = 0; durchgang < 2; ++durchgang) {
-        for (int y = 0; y < h; ++y) {
-            const float *s = &e[y * w];
-            float *d = &t[y * w];
-            float summe = 0;
-            for (int i = -r; i <= r; ++i)
-                summe += s[klemmen(i, 0, w - 1)];
-            for (int x = 0; x < w; ++x) {
-                d[x] = summe / fenster;
-                summe += s[klemmen(x + r + 1, 0, w - 1)] - s[klemmen(x - r, 0, w - 1)];
-            }
-        }
-        std::vector<float> summe(w, 0.f);
-        for (int i = -r; i <= r; ++i) {
-            const float *s = &t[klemmen(i, 0, h - 1) * w];
-            for (int x = 0; x < w; ++x)
-                summe[x] += s[x];
-        }
-        for (int y = 0; y < h; ++y) {
-            float *d = &e[y * w];
-            const float *plus = &t[klemmen(y + r + 1, 0, h - 1) * w];
-            const float *minus = &t[klemmen(y - r, 0, h - 1) * w];
-            for (int x = 0; x < w; ++x) {
-                d[x] = summe[x] / fenster;
-                summe[x] += plus[x] - minus[x];
-            }
-        }
-    }
+    std::vector<float> t(e.size()), zeile(w + 2 * r + 1), summe(w);
+    nk_kasten_weich(&e[0], w, h, r, &t[0], &zeile[0], &summe[0]);
 }
 
 inline float lumaVon(float r, float g, float b)
@@ -158,27 +131,13 @@ void glaetten(Ebenen &e, int rFarbe, int rLuma)
     // recomputed from r/g/b on the fly (a full 8 MP picture is 28 MB per
     // float plane, the N9 has no memory to spare).
     const int n = e.w * e.h;
-    std::vector<float> u(n), v(n);
-    for (int i = 0; i < n; ++i) {
-        const float y = lumaVon(e.r[i], e.g[i], e.b[i]);
-        u[i] = e.b[i] - y;
-        v[i] = e.r[i] - y;
-    }
-    kastenWeichF(u, e.w, e.h, rFarbe);
-    kastenWeichF(v, e.w, e.h, rFarbe);
-    std::vector<float> yw;
-    if (rLuma > 0) {
-        yw.resize(n);
-        for (int i = 0; i < n; ++i)
-            yw[i] = lumaVon(e.r[i], e.g[i], e.b[i]);
-        kastenWeichF(yw, e.w, e.h, rLuma);
-    }
-    for (int i = 0; i < n; ++i) {
-        const float y = rLuma > 0 ? yw[i] : lumaVon(e.r[i], e.g[i], e.b[i]);
-        e.r[i] = y + v[i];
-        e.b[i] = y + u[i];
-        e.g[i] = (y - 0.299f * e.r[i] - 0.114f * e.b[i]) / 0.587f;
-    }
+    if (n == 0)
+        return;
+    const int r = qMax(rFarbe, rLuma);
+    std::vector<float> u(n), v(n), t(n), zeile(e.w + 2 * qMax(r, 0) + 1), summe(e.w);
+    std::vector<float> yw(rLuma > 0 ? n : 1);
+    nk_glaetten(&e.r[0], &e.g[0], &e.b[0], e.w, e.h, rFarbe, rLuma, &u[0], &v[0], &yw[0],
+                &t[0], &zeile[0], &summe[0]);
 }
 
 // Per channel black point 0.3 % and white point 99.7 % (takes out the blue
@@ -238,22 +197,13 @@ QImage tonwerteEbenen(const Ebenen &e, double ziel, double saettigung)
         kurve[i] = float(255.0 * std::pow(double(i) / T, gamma));
 
     QImage aus(e.w, e.h, QImage::Format_RGB32);
-    const float s = float(saettigung);
+    std::vector<qint32> idx(3 * e.w);
+    std::vector<float> wert(3 * e.w);
     for (int y = 0; y < e.h; ++y) {
-        QRgb *d = reinterpret_cast<QRgb *>(aus.scanLine(y));
-        for (int x = 0; x < e.w; ++x) {
-            const int i = y * e.w + x;
-            float w3[3];
-            for (int c = 0; c < 3; ++c) {
-                float t = ((*k[c])[i] - schwarz[c]) / (weiss[c] - schwarz[c]);
-                t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                w3[c] = kurve[int(t * T)];
-            }
-            const float l = lumaVon(w3[0], w3[1], w3[2]);
-            d[x] = qRgb(klemmen(int(l + (w3[0] - l) * s + 0.5f), 0, 255),
-                        klemmen(int(l + (w3[1] - l) * s + 0.5f), 0, 255),
-                        klemmen(int(l + (w3[2] - l) * s + 0.5f), 0, 255));
-        }
+        const int i = y * e.w;
+        nk_tonwerte_zeile(&e.r[i], &e.g[i], &e.b[i], e.w, schwarz, weiss, &kurve[0], T,
+                          float(saettigung), reinterpret_cast<uint32_t *>(aus.scanLine(y)),
+                          reinterpret_cast<int32_t *>(&idx[0]), &wert[0]);
     }
     return aus;
 }
@@ -449,21 +399,9 @@ void rohHalbieren(const unsigned short *roh, int breite, int hoehe, int zeilenBy
     case GBRG: rx = 0; ry = 1; break;
     default: break;
     }
-    const int bx = 1 - rx, by = 1 - ry;
-    const char *basis = reinterpret_cast<const char *>(roh);
-    for (int y = 0; y < aus.h; ++y) {
-        const unsigned short *z[2] = {
-            reinterpret_cast<const unsigned short *>(basis + (2 * y) * zeilenBytes),
-            reinterpret_cast<const unsigned short *>(basis + (2 * y + 1) * zeilenBytes)
-        };
-        float *r = &aus.r[y * aus.w], *g = &aus.g[y * aus.w], *b = &aus.b[y * aus.w];
-        for (int x = 0; x < aus.w; ++x) {
-            const int x2 = 2 * x;
-            r[x] = z[ry][x2 + rx];
-            b[x] = z[by][x2 + bx];
-            g[x] = 0.5f * (z[ry][x2 + bx] + z[by][x2 + rx]);
-        }
-    }
+    if (aus.leer())
+        return;
+    nk_roh_halbieren(roh, breite, hoehe, zeilenBytes, rx, ry, &aus.r[0], &aus.g[0], &aus.b[0]);
     hotpixelEntfernen(aus.r, aus.w, aus.h);
     hotpixelEntfernen(aus.g, aus.w, aus.h);
     hotpixelEntfernen(aus.b, aus.w, aus.h);
@@ -476,38 +414,10 @@ namespace {
 // frames of a night stack they would turn into short coloured streaks.
 int hotpixelEntfernen(std::vector<float> &p, int w, int h)
 {
-    int ersetzt = 0;
-    std::vector<float> zeile0(p.begin(), p.begin() + w), zeile1(w);
-    for (int y = 1; y + 1 < h; ++y) {
-        // zeile0 = original row y-1; row y is still original in p
-        std::copy(p.begin() + y * w, p.begin() + (y + 1) * w, zeile1.begin());
-        const float *o = &zeile0[0], *m = &zeile1[0], *u = &p[(y + 1) * w];
-        float *d = &p[y * w];
-        for (int x = 1; x + 1 < w; ++x) {
-            const float v = m[x];
-            // largest and second largest neighbour: two defects side by side
-            // must not protect each other, a real light has >= 2 bright ones
-            const float nb[8] = { o[x - 1], o[x], o[x + 1], m[x - 1], m[x + 1],
-                                  u[x - 1], u[x], u[x + 1] };
-            float mx = 0.f, mx2 = 0.f;
-            for (int k = 0; k < 8; ++k) {
-                if (nb[k] > mx) {
-                    mx2 = mx;
-                    mx = nb[k];
-                } else if (nb[k] > mx2) {
-                    mx2 = nb[k];
-                }
-            }
-            if (v > 3.f * mx2 + 16.f) {
-                // mean of the neighbours without the largest one
-                d[x] = (nb[0] + nb[1] + nb[2] + nb[3] + nb[4] + nb[5] + nb[6] + nb[7] - mx)
-                    / 7.f;
-                ++ersetzt;
-            }
-        }
-        zeile0.swap(zeile1);
-    }
-    return ersetzt;
+    if (w < 3 || h < 3)
+        return 0;
+    std::vector<float> zeile0(w), zeile1(w);
+    return nk_hotpixel(&p[0], w, h, &zeile0[0], &zeile1[0]);
 }
 
 // Brightness below which 99.7 % of the planes lie (sampled).
@@ -528,11 +438,12 @@ float hellPunktEbenen(const Ebenen &e)
 
 void skalieren(Ebenen &e, float f)
 {
-    for (int i = 0; i < e.w * e.h; ++i) {
-        e.r[i] *= f;
-        e.g[i] *= f;
-        e.b[i] *= f;
-    }
+    if (e.leer())
+        return;
+    const int n = e.w * e.h;
+    nk_mal_klemmen(&e.r[0], n, f, 3.0e38f);
+    nk_mal_klemmen(&e.g[0], n, f, 3.0e38f);
+    nk_mal_klemmen(&e.b[0], n, f, 3.0e38f);
 }
 
 }  // namespace
@@ -542,12 +453,9 @@ QImage helligkeitsBild(const Ebenen &e)
     const float f = 220.f / hellPunktEbenen(e);
     QImage aus(e.w, e.h, QImage::Format_RGB32);
     for (int y = 0; y < e.h; ++y) {
-        QRgb *d = reinterpret_cast<QRgb *>(aus.scanLine(y));
-        for (int x = 0; x < e.w; ++x) {
-            const int i = y * e.w + x;
-            const int v = klemmen(int(f * lumaVon(e.r[i], e.g[i], e.b[i])), 0, 255);
-            d[x] = qRgb(v, v, v);
-        }
+        const int i = y * e.w;
+        nk_helligkeit_zeile(&e.r[i], &e.g[i], &e.b[i], e.w, f,
+                            reinterpret_cast<uint32_t *>(aus.scanLine(y)));
     }
     return aus;
 }
@@ -585,10 +493,11 @@ QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigu
     skalieren(e, 240.f / hellPunktEbenen(e));
     // Clip at white: blown lights would otherwise turn coloured once the
     // colour planes are blurred around them.
-    for (int i = 0; i < e.w * e.h; ++i) {
-        e.r[i] = qMin(e.r[i] * kr, 255.f);
-        e.g[i] = qMin(e.g[i], 255.f);
-        e.b[i] = qMin(e.b[i] * kb, 255.f);
+    if (!e.leer()) {
+        const int n = e.w * e.h;
+        nk_mal_klemmen(&e.r[0], n, kr, 255.f);
+        nk_mal_klemmen(&e.g[0], n, 1.f, 255.f);
+        nk_mal_klemmen(&e.b[0], n, kb, 255.f);
     }
     glaetten(e, rFarbe, rLuma);
     return tonwerteEbenen(e, ziel, saettigung);
@@ -615,13 +524,11 @@ bool Stapler::hinzufuegen(const Ebenen &bild)
         if (qy < 0 || qy >= h)
             continue;
         const int x0 = qMax(0, -dx), x1 = qMin(w, w - dx);
-        for (int x = x0; x < x1; ++x) {
-            const int i = y * w + x, q = qy * w + x + dx;
-            m_summe.r[i] += bild.r[q];
-            m_summe.g[i] += bild.g[q];
-            m_summe.b[i] += bild.b[q];
-            ++m_anzahl[i];
-        }
+        if (x1 <= x0)
+            continue;
+        const int i = y * w + x0, q = qy * w + x0 + dx;
+        nk_stapel_zeile(&m_summe.r[i], &m_summe.g[i], &m_summe.b[i], &m_anzahl[i],
+                        &bild.r[q], &bild.g[q], &bild.b[q], x1 - x0);
     }
     ++m_bilder;
     return true;
@@ -631,11 +538,9 @@ void Stapler::ergebnis(Ebenen &aus)
 {
     aus = Ebenen();
     std::swap(aus, m_summe);
-    for (int i = 0; i < aus.w * aus.h; ++i) {
-        const float n = m_anzahl[i] ? float(m_anzahl[i]) : 1.f;
-        aus.r[i] /= n;
-        aus.g[i] /= n;
-        aus.b[i] /= n;
+    if (!aus.leer()) {
+        std::vector<float> kehrwert(aus.w * aus.h);
+        nk_mitteln(&aus.r[0], &aus.g[0], &aus.b[0], &m_anzahl[0], aus.w * aus.h, &kehrwert[0]);
     }
     std::vector<unsigned char>().swap(m_anzahl);
     m_referenz = QImage();
@@ -801,17 +706,12 @@ bool linearDng(const Ebenen &e, float weiss, int bilder, const QString &pfad)
     bool ok = datei.write(anfang) == 8 && datei.write(kopf) == kopf.size();
     std::vector<quint16> zeile(w * 3);
     for (quint32 y = 0; ok && y < h; ++y) {
-        const float *r = &e.r[y * w], *g = &e.g[y * w], *b = &e.b[y * w];
-        for (quint32 x = 0; x < w; ++x) {
-            const float v[3] = { r[x] * f, g[x] * f, b[x] * f };
-            for (int c = 0; c < 3; ++c) {
-                const float q = v[c] < 0.f ? 0.f : (v[c] > 65535.f ? 65535.f : v[c]);
-                const quint16 u = quint16(q + 0.5f);
-                // little endian on disk whatever the CPU (the N9 is LE anyway)
-                reinterpret_cast<uchar *>(&zeile[x * 3 + c])[0] = uchar(u & 0xff);
-                reinterpret_cast<uchar *>(&zeile[x * 3 + c])[1] = uchar(u >> 8);
-            }
-        }
+        nk_u16_zeile(&e.r[y * w], &e.g[y * w], &e.b[y * w], int(w), f, &zeile[0]);
+#if Q_BYTE_ORDER == Q_BIG_ENDIAN
+        // the file says little endian
+        for (quint32 i = 0; i < 3 * w; ++i)
+            zeile[i] = quint16((zeile[i] >> 8) | (zeile[i] << 8));
+#endif
         ok = datei.write(reinterpret_cast<const char *>(&zeile[0]), qint64(w) * 6) == qint64(w) * 6;
     }
     datei.close();

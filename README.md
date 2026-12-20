@@ -20,7 +20,7 @@ JPEG. In the raw-developed modes (Nacht, Sport Nacht, and Auto when it is too
 dark) it also keeps `…_stapel.dng`: the averaged, 2x2-binned linear planes the
 JPEG was developed from (LinearRaw DNG, 16 bit RGB, 1640x1232, ~12 MB, grey-world
 white balance as AsShotNeutral, FCam's N9 colour matrices). That is the stack's
-low noise with the raw data's headroom; Fotoschliff (the photo finishing app for the N9)
+low noise with the raw data's headroom; [Fotoschliff](https://github.com/smatkovi/n9-fotoschliff)
 develops from it when it is there, and LibRaw-based converters read it too. Pictures go to `MyDocs/DCIM` as `NK_YYYYMMDD_HHMMSS.jpg`, so the gallery
 picks them up. Tap the viewfinder to focus there (a sweep of the lens over
 the sharpness map; with no clear peak it parks near hyperfocal).
@@ -74,6 +74,15 @@ the camera (in an `_aegis` member, like aegis-builder makes).
 Needs the QtSDK with MADDE and the Harmattan sysroot under `~/QtSDK`,
 `patchelf`, and the phone's `/usr/lib/libFCam.so.1.2.2` copied to
 `fcam-ref/` (git-ignored).
+
+The pixel loops (binning, hot pixels, stacking, colour smoothing, levels,
+DNG conversion) live in `src/kern/nk_kerne.c`, plain C99 built with a
+current GCC and NEON (`-O3 -ffast-math -ftree-vectorize -mfpu=neon`): the
+SDK's GCC 4.4 leaves float maths on the Cortex-A8's slow, non-pipelined VFP
+and hardly vectorises. Both compilers use the hard-float calling convention
+and the kernels call no C library functions, so the object links into the
+GCC 4.4 binary. `CC_NEON` points at any armv7 hard-float GCC >= 8 (default:
+the musl.cc `armv7l-linux-musleabihf-cross` under `/tmp/rust`).
 
 ```
 tools/build.sh                 # cross-compile build/nachtkamera
