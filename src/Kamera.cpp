@@ -31,6 +31,7 @@ const int TAG_MAX_ZEIT = 66667;             //   then up to 1/15 s, then more ga
 const int SCHAERFE_B = 16, SCHAERFE_H = 12; // sharpness map cells
 // HDR: the bracket around the metered exposure, reference first
 const double HDR_REIHE[] = { 1.0, 0.25, 4.0 };
+const int HDR_HELL_MAX_ZEIT = 125000;       // HDR bright frame in the dark: up to 1/8 s
 const int HDR_BILDER = 3;
 const double HDR_SAETTIGUNG = 1.1;          // fusion flattens the colour a little
 
@@ -653,7 +654,16 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     if (hdr) {
         const double gesamt = double(p.zeit) * p.gain;
         for (int i = 0; i < p.bilder; ++i) {
-            tagBelichtung(gesamt * HDR_REIHE[i], &shots[i].exposure, &shots[i].gain);
+            const double soll = gesamt * HDR_REIHE[i];
+            tagBelichtung(soll, &shots[i].exposure, &shots[i].gain);
+            // In the dark the Tag limits (1/15 s, full gain) leave the bright
+            // frame no brighter than the reference: allow it up to 1/8 s.
+            if (HDR_REIHE[i] > 1.0 && shots[i].exposure * double(shots[i].gain) < soll * 0.95) {
+                const int z = int(qBound(double(shots[i].exposure), soll / s->maxGain(),
+                                         double(HDR_HELL_MAX_ZEIT)));
+                shots[i].exposure = z;
+                shots[i].gain = float(qBound(1.0, soll / z, double(s->maxGain())));
+            }
             shots[i].frameTime = qMax(shots[i].exposure + 1000, s->minFrameTime());
             qWarning("nachtkamera: HDR-Reihe %d: %d us, Gain %.2f", i + 1, shots[i].exposure,
                      shots[i].gain);

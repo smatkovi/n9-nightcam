@@ -56,6 +56,10 @@ void nk_mitteln(float *r, float *g, float *b, const uint8_t *anzahl, int n, floa
 /* p[i] = min(p[i] * f, grenze) */
 void nk_mal_klemmen(float *p, int n, float f, float grenze);
 
+/* Near grenze (the top 8 %) all channels fade to the largest: clipped
+ * lights and snow under them come out white, not pink. */
+void nk_lichter_weiss(float *r, float *g, float *b, int n, float grenze);
+
 /* Camera RGB -> sRGB primaries: (r g b) = m (row major) * (r g b),
  * clamped to 0..grenze. */
 void nk_farbmatrix(float *r, float *g, float *b, int n, const float *m, float grenze);

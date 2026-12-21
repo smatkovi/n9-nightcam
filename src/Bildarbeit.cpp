@@ -528,6 +528,7 @@ QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigu
         nk_mal_klemmen(&e.r[0], n, kr, 255.f);
         nk_mal_klemmen(&e.g[0], n, 1.f, 255.f);
         nk_mal_klemmen(&e.b[0], n, kb, 255.f);
+        nk_lichter_weiss(&e.r[0], &e.g[0], &e.b[0], n, 255.f);
         // the sensor's own primaries to sRGB: without it orange street
         // light comes out yellow-green and all colours pale
         if (natuerlich)
@@ -1197,9 +1198,48 @@ QImage Belichtungsfusion::ergebnis(double saettigung)
         aus = QImage(w, h, QImage::Format_RGB32);
         if (aus.isNull())
             return aus;
-        for (int z = 0; z < h; ++z)
+        // In the dark even the bright frame stays dark (gain and time at
+        // their limits): lift the result so its bright end (0.5 % above)
+        // sits near white, linear in light, at most 6x; then a mild gamma
+        // if the mean is still very low.
+        unsigned char kurve[256];
+        {
+            std::vector<int> hist(256, 0);
+            for (size_t i = 0; i < y.size(); i += 3)
+                ++hist[y[i]];
+            const double gezaehlt = double((y.size() + 2) / 3);
+            int oben = 255;
+            for (double lauf = 0; oben > 0; --oben) {
+                lauf += hist[oben];
+                if (lauf > gezaehlt * 0.005)
+                    break;
+            }
+            const double lin = std::pow(qMax(oben, 1) / 255.0, 2.2);
+            const double g = qBound(1.0, std::pow(235.0 / 255.0, 2.2) / lin, 6.0);
+            double mittel = 0;
+            for (int v = 0; v < 256; ++v)
+                mittel += hist[v] * std::pow(qMin(1.0, std::pow(v / 255.0, 2.2) * g), 1 / 2.2);
+            mittel /= gezaehlt;
+            const double gamma = mittel > 0.01 && mittel < 0.12
+                ? qBound(0.75, std::log(0.12) / std::log(mittel), 1.0) : 1.0;
+            for (int v = 0; v < 256; ++v) {
+                const double t = std::pow(qMin(1.0, std::pow(v / 255.0, 2.2) * g), gamma / 2.2);
+                kurve[v] = (unsigned char)(255.0 * t + 0.5);
+            }
+            if (g > 1.01 || gamma < 0.99)
+                qWarning("nachtkamera: HDR aufgehellt: x%.2f, Gamma %.2f", g, gamma);
+        }
+        for (int z = 0; z < h; ++z) {
+            uint32_t *zeile = reinterpret_cast<uint32_t *>(aus.scanLine(z));
             nk_ycc_rgb_zeile(&y[size_t(z) * w], &cb[size_t(z / 2) * w2], &cr[size_t(z / 2) * w2],
-                             w, float(saettigung), reinterpret_cast<uint32_t *>(aus.scanLine(z)));
+                             w, float(saettigung), zeile);
+            if (kurve[128] != 128)
+                for (int x = 0; x < w; ++x) {
+                    const uint32_t p = zeile[x];
+                    zeile[x] = 0xff000000u | (uint32_t(kurve[(p >> 16) & 0xff]) << 16)
+                        | (uint32_t(kurve[(p >> 8) & 0xff]) << 8) | kurve[p & 0xff];
+                }
+        }
     } catch (const std::bad_alloc &) {
         qWarning("nachtkamera: HDR: kein Speicher für die Fusion");
         aus = QImage();

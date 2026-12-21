@@ -227,6 +227,18 @@ void nk_mal_klemmen(float *R p, int n, float f, float grenze)
     }
 }
 
+void nk_lichter_weiss(float *R r, float *R g, float *R b, int n, float grenze)
+{
+    const float ab = 0.92f * grenze, f = 1.f / (0.08f * grenze);
+    for (int i = 0; i < n; ++i) {
+        const float m = fmax_(r[i], fmax_(g[i], b[i]));
+        const float k = fmin_(fmax_((m - ab) * f, 0.f), 1.f);
+        r[i] += (m - r[i]) * k;
+        g[i] += (m - g[i]) * k;
+        b[i] += (m - b[i]) * k;
+    }
+}
+
 void nk_farbmatrix(float *R r, float *R g, float *R b, int n, const float *m, float grenze)
 {
     const float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5],
