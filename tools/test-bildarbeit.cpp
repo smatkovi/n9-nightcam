@@ -3,7 +3,9 @@
 //   tools/test-bildarbeit.sh stapel OUT.jpg IN1.jpg IN2.jpg ...
 //   tools/test-bildarbeit.sh roh sport|nacht OUT.jpg W H IN1.u16 [IN2.u16 ...]
 //       raw RGGB frames as plain little-endian 16 bit dumps (black level removed);
-//       STAPEL=out.dng also writes the linear planes as the app's _stapel.dng
+//       STAPEL=out.dng also writes the linear planes as the app's _stapel.dng,
+//       EV=-2..2 the compensation, HELL=1 the bright neutral night look
+//   tools/test-bildarbeit.sh exif IN OUT.jpg   (JPEG with the app's Exif block)
 //   tools/test-bildarbeit.sh hdr OUT.jpg REF.jpg IN2.jpg ...
 //       exposure fusion of a bracketed series, REF first (SAETTIGUNG=1.1)
 #include <QCoreApplication>
@@ -35,6 +37,15 @@ int main(int argc, char **argv)
         aus.save(a[2], 0, 92);
         printf("stapel %d Bilder genutzt, %d ms\n", e.bilderGenutzt, t.elapsed());
         return 0;
+    }
+    if (a.size() == 4 && a[1] == "exif") {
+        Bildarbeit::Aufnahmeinfo info;
+        info.beschreibung = QString::fromUtf8("Nacht, 5 Bilder, natürlich, +0,5 EV");
+        info.belichtungUs = 66000;
+        info.iso = 800;
+        const bool ok = Bildarbeit::jpegSpeichern(QImage(a[2]), a[3], 92, info);
+        printf("exif %s\n", ok ? "written" : "FAILED");
+        return ok ? 0 : 1;
     }
     if (a.size() == 4 && a[1] == "versatz") {
         int dx, dy;
@@ -96,9 +107,9 @@ int main(int argc, char **argv)
             printf("stapel-dng %s after %d ms\n", ok ? "written" : "FAILED", t.elapsed());
         }
         // EV=-2 etc. in the environment: same target scaling as the app
-        const double k = std::pow(2.0, 0.5 * qgetenv("EV").toDouble());
-        QImage aus = nacht ? Bildarbeit::entwickeln(e, 6, 0, qBound(0.08, 0.36 * k, 0.6), 0.85)
-                           : Bildarbeit::entwickeln(e, 12, 1, qBound(0.08, 0.40 * k, 0.6), 0.7);
+        // HELL=1: the bright neutral look instead of the natural one
+        QImage aus = Bildarbeit::entwickelnFuer(e, nacht, qgetenv("EV").toDouble(),
+                                                qgetenv("HELL").isEmpty());
         if (!aus.save(a[3], 0, 92))
             printf("saving %s failed\n", qPrintable(a[3]));
         printf("roh %dx%d in %d ms\n", aus.width(), aus.height(), t.elapsed());

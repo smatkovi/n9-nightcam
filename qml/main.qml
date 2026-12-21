@@ -91,7 +91,8 @@ Rectangle {
             width: Math.min(implicitWidth, 520)
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            text: kam.meldung != "" ? kam.meldung : (hilfeTimer.running ? modusHilfe[kam.modus] : "")
+            text: kam.meldung != "" ? kam.meldung
+                  : (lookTimer.running ? lookHilfe : (hilfeTimer.running ? modusHilfe[kam.modus] : ""))
             color: "white"
             font.pixelSize: 22
         }
@@ -101,6 +102,14 @@ Rectangle {
         id: hilfeTimer
         interval: 3500
     }
+    Timer {
+        id: lookTimer
+        interval: 3500
+        onTriggered: hilfeTimer.stop()
+    }
+    property string lookHilfe: kam.nachtNatuerlich
+        ? "Dunkle Bilder natürlich: wie gesehen, Lichter behalten ihre Farbe"
+        : "Dunkle Bilder hell: möglichst viel sichtbar, Farben neutral"
 
     // --- left: modes ----------------------------------------------------
     Column {
@@ -290,10 +299,22 @@ Rectangle {
         }
 
         Chip {
+            id: rawChip
             text: "RAW"
             breite: 72
             gewaehlt: kam.originaleBehalten
             onGeklickt: kam.originaleBehalten = !kam.originaleBehalten
         }
+    }
+
+    // night look of dark pictures (Nacht, Sport Nacht, Auto when too dark),
+    // above the bar: the Nacht row is full
+    Chip {
+        anchors { bottom: leiste.top; bottomMargin: 8; right: leiste.right }
+        visible: kam.modus == 0 || kam.modus == 2 || kam.modus == 3
+        breite: 128
+        text: kam.nachtNatuerlich ? "Natürlich" : "Hell"
+        gewaehlt: !kam.nachtNatuerlich
+        onGeklickt: { kam.nachtNatuerlich = !kam.nachtNatuerlich; lookTimer.restart() }
     }
 }

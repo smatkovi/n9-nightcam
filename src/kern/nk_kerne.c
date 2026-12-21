@@ -227,6 +227,18 @@ void nk_mal_klemmen(float *R p, int n, float f, float grenze)
     }
 }
 
+void nk_farbmatrix(float *R r, float *R g, float *R b, int n, const float *m, float grenze)
+{
+    const float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5],
+                m6 = m[6], m7 = m[7], m8 = m[8];
+    for (int i = 0; i < n; ++i) {
+        const float a = r[i], c = g[i], d = b[i];
+        r[i] = fmin_(fmax_(m0 * a + m1 * c + m2 * d, 0.f), grenze);
+        g[i] = fmin_(fmax_(m3 * a + m4 * c + m5 * d, 0.f), grenze);
+        b[i] = fmin_(fmax_(m6 * a + m7 * c + m8 * d, 0.f), grenze);
+    }
+}
+
 void nk_u16_zeile(const float *R r, const float *R g, const float *R b, int n, float f,
                   uint16_t *R aus)
 {
@@ -249,9 +261,14 @@ void nk_rgb_ycc_zeile(const uint8_t *R rgb, int n, const float *R gew_lut,
     for (int x = 0; x < n; ++x) {
         const float r = rgb[3 * x], g = rgb[3 * x + 1], b = rgb[3 * x + 2];
         const float l = 0.299f * r + 0.587f * g + 0.114f * b;
-        y[x] = (uint8_t) (l + 0.5f);
-        cb[x] = 0.564f * (b - l);
-        cr[x] = 0.713f * (r - l);
+        /* Clipped lights come out of the white balance coloured (R and B
+         * at 255, G lower: pink). Near clipping, fade to white. */
+        const float m = fmax_(r, fmax_(g, b));
+        const float k = fmin_(fmax_((m - 235.f) * (1.f / 17.f), 0.f), 1.f);
+        const float ly = l + (m - l) * k;
+        y[x] = (uint8_t) (ly + 0.5f);
+        cb[x] = 0.564f * (b - l) * (1.f - k);
+        cr[x] = 0.713f * (r - l) * (1.f - k);
     }
     /* table look-ups: not vectorised, kept out of the loop above */
     for (int x = 0; x < n; ++x)

@@ -42,7 +42,28 @@ void rohHalbieren(const unsigned short *roh, int breite, int hoehe, int zeilenBy
 // the bright end sits near the top, colour noise smoothed (radius rFarbe,
 // brightness radius rLuma, 0 = keep detail), then levels and gamma as in
 // aufhellen() / stapeln().
-QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigung);
+// natuerlich: white balance only part of the way from daylight to grey
+// and one black/white point for all channels (keeps warm lights and the
+// blue hour).
+QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigung,
+                  bool natuerlich = false);
+
+// entwickeln() with the app's settings: nacht = the Nacht mode (stack, only
+// colour smoothed), else a single dark frame (Auto, Sport Nacht); ev the
+// exposure compensation; natuerlich the darker night look with its colours
+// (else the bright, neutral one).
+QImage entwickelnFuer(Ebenen &e, bool nacht, double ev, bool natuerlich);
+
+// The JPEG with a small Exif block (camera, time, exposure, ISO, and the
+// mode in ImageDescription) so the gallery and later tools see how it was
+// taken.
+struct Aufnahmeinfo {
+    QString beschreibung;       // "Nacht, 5 Bilder" ...
+    int belichtungUs;           // per frame, 0 = unknown
+    int iso;                    // 0 = unknown
+    Aufnahmeinfo() : belichtungUs(0), iso(0) {}
+};
+bool jpegSpeichern(const QImage &bild, const QString &pfad, int qualitaet, const Aufnahmeinfo &info);
 
 // White balance of the development (grey world on the mid tones): gains
 // for red and blue relative to green.

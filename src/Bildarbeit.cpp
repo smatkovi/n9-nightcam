@@ -1,6 +1,7 @@
 #include "Bildarbeit.h"
 #include "kern/nk_kerne.h"
 
+#include <QBuffer>
 #include <QDateTime>
 #include <QFile>
 #include <QImageReader>
@@ -143,9 +144,10 @@ void glaetten(Ebenen &e, int rFarbe, int rLuma)
 }
 
 // Per channel black point 0.3 % and white point 99.7 % (takes out the blue
-// cast of twilight too), then a gamma that brings the mean to ziel (0..1),
-// then colour scaled by saettigung. Values in are 0..255 floats.
-QImage tonwerteEbenen(const Ebenen &e, double ziel, double saettigung)
+// cast of twilight too; gemeinsam: one white range for all channels, which
+// keeps it), then a gamma that brings the mean to ziel (0..1), then colour scaled
+// by saettigung. Values in are 0..255 floats.
+QImage tonwerteEbenen(const Ebenen &e, double ziel, double saettigung, bool gemeinsam = false)
 {
     const int BINS = 2048;
     const int n = e.w * e.h;
@@ -176,6 +178,13 @@ QImage tonwerteEbenen(const Ebenen &e, double ziel, double saettigung)
         weiss[c] = (hi + 1) * (256.f / BINS);
         if (weiss[c] - schwarz[c] < 2.f)
             weiss[c] = schwarz[c] + 2.f;
+    }
+    if (gemeinsam) {
+        // the black points stay per channel: they are offsets (flare, the
+        // noise floor), not the colour of the light
+        const float w = qMax(weiss[0] - schwarz[0], qMax(weiss[1] - schwarz[1], weiss[2] - schwarz[2]));
+        for (int c = 0; c < 3; ++c)
+            weiss[c] = schwarz[c] + w;
     }
     // Mean of the stretched picture decides the gamma.
     double summe = 0;
@@ -450,6 +459,18 @@ void skalieren(Ebenen &e, float f)
 
 }  // namespace
 
+// Daylight white balance of the N9's raw channels (grey world of a midday
+// picture, 2026-12-20, red raised a little towards FCam's D65 matrix) and how
+// much of the remaining cast the natural night look takes out.
+const float TAG_KR = 1.45f, TAG_KB = 1.42f;
+const float NATUR_ANTEIL = 0.35f;
+// Camera RGB (white balanced) -> sRGB at half strength: the mean of the
+// matrices for light A and D65 derived from FCam's DNG colour matrices,
+// halfway mixed with the identity (the full matrix doubles the colour
+// noise). Rows sum to 1, so white stays white.
+const float NACHT_MATRIX[9] = {
+    1.3703f, -0.1615f, -0.2088f, -0.1433f, 1.2310f, -0.0878f, -0.0393f, -0.4140f, 1.4533f };
+
 QImage helligkeitsBild(const Ebenen &e)
 {
     const float f = 220.f / hellPunktEbenen(e);
@@ -485,11 +506,18 @@ void grauwelt(const Ebenen &e, float *kr, float *kb)
     }
 }
 
-QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigung)
+QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigung,
+                  bool natuerlich)
 {
     // Grey world on the mid tones: the raw data has no white balance yet.
     float kr, kb;
     grauwelt(e, &kr, &kb);
+    if (natuerlich) {
+        // Only part of the way from daylight balance to grey: street lights
+        // stay warm and the blue hour blue, as the eye keeps them.
+        kr = std::pow(TAG_KR, 1.f - NATUR_ANTEIL) * std::pow(kr, NATUR_ANTEIL);
+        kb = std::pow(TAG_KB, 1.f - NATUR_ANTEIL) * std::pow(kb, NATUR_ANTEIL);
+    }
     // tonwerteEbenen() works on 0..255 with a fine histogram; bring the
     // bright end (lights excepted) to ~240 first.
     skalieren(e, 240.f / hellPunktEbenen(e));
@@ -500,9 +528,26 @@ QImage entwickeln(Ebenen &e, int rFarbe, int rLuma, double ziel, double saettigu
         nk_mal_klemmen(&e.r[0], n, kr, 255.f);
         nk_mal_klemmen(&e.g[0], n, 1.f, 255.f);
         nk_mal_klemmen(&e.b[0], n, kb, 255.f);
+        // the sensor's own primaries to sRGB: without it orange street
+        // light comes out yellow-green and all colours pale
+        if (natuerlich)
+            nk_farbmatrix(&e.r[0], &e.g[0], &e.b[0], n, NACHT_MATRIX, 255.f);
     }
     glaetten(e, rFarbe, rLuma);
-    return tonwerteEbenen(e, ziel, saettigung);
+    return tonwerteEbenen(e, ziel, saettigung, natuerlich);
+}
+
+QImage entwickelnFuer(Ebenen &e, bool nacht, double ev, bool natuerlich)
+{
+    // The development brightens to a target mean on its own, which would
+    // undo the compensation: scale the target with it (half a stop of
+    // target per EV keeps +2 from washing out).
+    const double k = std::pow(2.0, 0.5 * ev);
+    if (nacht)
+        return natuerlich ? entwickeln(e, 6, 0, qBound(0.08, 0.20 * k, 0.5), 1.0, true)
+                          : entwickeln(e, 6, 0, qBound(0.08, 0.36 * k, 0.6), 0.85);
+    return natuerlich ? entwickeln(e, 12, 1, qBound(0.08, 0.24 * k, 0.5), 0.9, true)
+                      : entwickeln(e, 12, 1, qBound(0.08, 0.40 * k, 0.6), 0.7);
 }
 
 bool Stapler::hinzufuegen(const Ebenen &bild)
@@ -563,6 +608,7 @@ public:
     void kurz(quint16 tag, const std::vector<quint16> &v) { eintrag(tag, 3, v.size(), roh(v)); }
     void lang(quint16 tag, const std::vector<quint32> &v) { eintrag(tag, 4, v.size(), roh(v)); }
     void bytes(quint16 tag, const QByteArray &v) { eintrag(tag, 1, v.size(), v); }
+    void undefiniert(quint16 tag, const QByteArray &v) { eintrag(tag, 7, v.size(), v); }
     void text(quint16 tag, const QByteArray &t) { QByteArray v = t; v.append('\0'); eintrag(tag, 2, v.size(), v); }
     void bruch(quint16 tag, const std::vector<double> &v, bool vorzeichen)
     {
@@ -627,6 +673,20 @@ private:
     std::vector<E> m_eintraege;
 };
 
+// A LONG entry of a finished (little endian) directory set afterwards, for
+// offsets only known once the directory size is.
+void eintragSetzen(QByteArray &kopf, quint16 tag, quint32 wert)
+{
+    const int n = static_cast<uchar>(kopf.at(0)) | (static_cast<uchar>(kopf.at(1)) << 8);
+    for (int i = 0; i < n; ++i) {
+        const int o = 2 + 12 * i;
+        const int t = static_cast<uchar>(kopf.at(o)) | (static_cast<uchar>(kopf.at(o + 1)) << 8);
+        if (t == tag)
+            for (int b = 0; b < 4; ++b)
+                kopf[o + 8 + b] = char((wert >> (8 * b)) & 0xff);
+    }
+}
+
 }  // namespace
 
 // The N9 sensor's colour matrices (XYZ -> camera) as FCam writes them into
@@ -635,6 +695,71 @@ static const double FARBMATRIX_A[9] = {
     1.695773, -0.439954, -0.192030, -0.195382, 1.193479, -0.019554, 0.114296, 0.279116, 0.548873 };
 static const double FARBMATRIX_D65[9] = {
     1.120267, -0.394820, -0.050598, -0.434112, 1.190921, 0.140938, -0.204917, 0.526836, 0.590666 };
+
+bool jpegSpeichern(const QImage &bild, const QString &pfad, int qualitaet, const Aufnahmeinfo &info)
+{
+    QByteArray jpeg;
+    {
+        QBuffer puffer(&jpeg);
+        puffer.open(QIODevice::WriteOnly);
+        if (!bild.save(&puffer, "JPEG", qualitaet))
+            return false;
+    }
+    if (jpeg.size() < 4 || uchar(jpeg.at(0)) != 0xff || uchar(jpeg.at(1)) != 0xd8)
+        return false;
+
+    // Exif = a little TIFF: IFD0 (camera, time, description) -> Exif IFD
+    const QByteArray zeit =
+        QDateTime::currentDateTime().toString(QLatin1String("yyyy:MM:dd HH:mm:ss")).toLatin1();
+    Tiff t0(8);
+    if (!info.beschreibung.isEmpty())
+        t0.text(270, info.beschreibung.toUtf8());
+    t0.text(271, "Nokia");
+    t0.text(272, "N9");
+    t0.kurz(274, std::vector<quint16>(1, 1));
+    t0.text(305, "Nachtkamera");
+    t0.text(306, zeit);
+    t0.lang(34665, std::vector<quint32>(1, 0));     // Exif IFD, set below
+    quint32 exifStart = 0;
+    QByteArray ifd0 = t0.fertig(&exifStart);
+    eintragSetzen(ifd0, 34665, exifStart);
+    Tiff t1(exifStart);
+    if (info.belichtungUs > 0)
+        t1.bruch(33434, std::vector<double>(1, info.belichtungUs / 1e6), false);
+    t1.bruch(33437, std::vector<double>(1, 2.2), false);     // f/2.2, fixed
+    if (info.iso > 0)
+        t1.kurz(34855, std::vector<quint16>(1, quint16(qMin(info.iso, 65535))));
+    t1.undefiniert(36864, QByteArray("0230", 4));
+    t1.text(36867, zeit);
+    t1.text(36868, zeit);
+    quint32 ende = 0;
+    QByteArray tiff("II*\0\x08\0\0\0", 8);
+    tiff += ifd0;
+    tiff += t1.fertig(&ende);
+
+    const int laenge = 2 + 6 + tiff.size();
+    if (laenge > 0xffff)
+        return false;
+    QByteArray app1;
+    app1.append(char(0xff)).append(char(0xe1));
+    app1.append(char(laenge >> 8)).append(char(laenge & 0xff));
+    app1.append(QByteArray("Exif\0\0", 6));
+    app1 += tiff;
+    // after SOI and Qt's JFIF APP0, if there
+    int pos = 2;
+    if (uchar(jpeg.at(2)) == 0xff && uchar(jpeg.at(3)) == 0xe0 && jpeg.size() > 6)
+        pos = 4 + ((uchar(jpeg.at(4)) << 8) | uchar(jpeg.at(5)));
+    jpeg.insert(pos, app1);
+
+    QFile datei(pfad);
+    if (!datei.open(QIODevice::WriteOnly))
+        return false;
+    const bool ok = datei.write(jpeg) == jpeg.size();
+    datei.close();
+    if (!ok)
+        datei.remove();
+    return ok;
+}
 
 bool linearDng(const Ebenen &e, float weiss, int bilder, const QString &pfad)
 {
@@ -688,17 +813,7 @@ bool linearDng(const Ebenen &e, float weiss, int bilder, const QString &pfad)
     t.lang(273, std::vector<quint32>(1, 0));
     quint32 daten = 0;
     QByteArray kopf = t.fertig(&daten);
-    {
-        // the real strip offset into the StripOffsets entry
-        const int n = static_cast<uchar>(kopf.at(0)) | (static_cast<uchar>(kopf.at(1)) << 8);
-        for (int i = 0; i < n; ++i) {
-            const int o = 2 + 12 * i;
-            const int tag = static_cast<uchar>(kopf.at(o)) | (static_cast<uchar>(kopf.at(o + 1)) << 8);
-            if (tag == 273)
-                for (int b = 0; b < 4; ++b)
-                    kopf[o + 8 + b] = char((daten >> (8 * b)) & 0xff);
-        }
-    }
+    eintragSetzen(kopf, 273, daten);    // the real strip offset
 
     QFile datei(pfad + QLatin1String(".tmp"));
     if (!datei.open(QIODevice::WriteOnly))

@@ -131,6 +131,8 @@ struct Arbeit {
     double ev;                  // exposure compensation, also for the raw development
     bool entwickeln;            // raw path (dark): planes -> Bildarbeit::entwickeln
     bool entrauschen;           // normal path: FCam denoise (off at low gain: it blurs)
+    bool natuerlich;            // raw path: natural night look
+    Bildarbeit::Aufnahmeinfo info;  // for the Exif block
     FCam::Frame bild;           // normal path: demosaic this frame
     std::vector<FCam::Frame> reihe;  // HDR: the bracket, reference first
     Bildarbeit::Ebenen ebenen;  // raw path
@@ -139,8 +141,30 @@ struct Arbeit {
     QString rohZiel;
     QString stapelZiel;         // raw path: the linear planes as DNG (empty = no)
     int bilder;                 // frames in the planes
-    Arbeit() : kamera(0), modus(0), ev(0), entwickeln(false), entrauschen(false), bilder(1) {}
+    Arbeit()
+        : kamera(0), modus(0), ev(0), entwickeln(false), entrauschen(false), natuerlich(true),
+          bilder(1) {}
 };
+
+// How the picture was taken, for the Exif description: "Nacht, 5 Bilder,
+// natürlich, +1,0 EV" and so on (German, as the app).
+QString beschreibung(int modus, double ev, int zeitManuell, const Arbeit &a)
+{
+    static const char *const namen[] = { "Auto", "Sport", "Sport Nacht", "Nacht", "Tag", "HDR" };
+    QString s = QString::fromUtf8(namen[qBound(0, modus, 5)]);
+    if (modus == Kamera::Hdr)
+        s += QString::fromUtf8(", %1 Belichtungen").arg(a.bilder);
+    else if (modus == Kamera::Nacht)
+        s += QString::fromUtf8(", %1 %2").arg(a.bilder).arg(a.bilder == 1 ? "Bild" : "Bilder");
+    if (a.entwickeln)
+        s += a.natuerlich ? QString::fromUtf8(", natürlich") : QString::fromUtf8(", hell");
+    if (modus != Kamera::SportNacht && ev != 0.0)
+        s += QString::fromUtf8(", %1%2 EV").arg(ev > 0 ? "+" : "−")
+                 .arg(QString::number(qAbs(ev), 'f', 1).replace(QLatin1Char('.'), QLatin1Char(',')));
+    if (zeitManuell > 0)
+        s += QString::fromUtf8(", Zeit fest");
+    return s;
+}
 
 // White level of the N9's raw data (black level already removed).
 const float ROH_WEISS = 959.f;
@@ -157,14 +181,7 @@ void fertigstellen(Arbeit a)
             qWarning("nachtkamera: %s ließ sich nicht schreiben", qPrintable(a.stapelZiel));
     }
     if (a.entwickeln) {
-        // The development brightens to a target mean on its own, which
-        // would undo the compensation: scale the target with it (half a
-        // stop of target per EV keeps +2 from washing out).
-        const double k = std::pow(2.0, 0.5 * a.ev);
-        if (a.modus == Kamera::Nacht)
-            aus = Bildarbeit::entwickeln(a.ebenen, 6, 0, qBound(0.08, 0.36 * k, 0.6), 0.85);
-        else
-            aus = Bildarbeit::entwickeln(a.ebenen, 12, 1, qBound(0.08, 0.40 * k, 0.6), 0.7);
+        aus = Bildarbeit::entwickelnFuer(a.ebenen, a.modus == Kamera::Nacht, a.ev, a.natuerlich);
         a.ebenen = Bildarbeit::Ebenen();
     } else if (!a.reihe.empty()) {
         Bildarbeit::Belichtungsfusion fusion;
@@ -186,7 +203,7 @@ void fertigstellen(Arbeit a)
     }
     if (aus.isNull())
         ergebnis = QString::fromUtf8("!Bild ließ sich nicht verarbeiten");
-    else if (!aus.save(a.ziel, "JPEG", 92))
+    else if (!Bildarbeit::jpegSpeichern(aus, a.ziel, 92, a.info))
         ergebnis = QString::fromUtf8("!Speichern fehlgeschlagen (MyDocs voll?)");
     else
         ergebnis = a.ziel;
@@ -215,9 +232,10 @@ public:
         bool originale;
         bool hand;
         int zeitManuell;        // µs, 0 = automatic (Tag, Auto, Nacht)
+        bool natuerlich;        // night look of the raw development
         Einstellungen()
             : modus(0), ev(0), zeitNenner(60), bilder(5), originale(false), hand(false),
-              zeitManuell(0) {}
+              zeitManuell(0), natuerlich(true) {}
     };
 
     explicit KameraFaden(Kamera *k)
@@ -653,6 +671,7 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     a.ev = e.modus == Kamera::SportNacht ? 0.0 : e.ev;
     a.entwickeln = p.entwickeln;
     a.entrauschen = p.gain > 2.0f;
+    a.natuerlich = e.natuerlich;
     a.ziel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String(".jpg");
     a.rohZiel = Kamera::fotoOrdner() + QLatin1Char('/') + name + QLatin1String("_roh.dng");
     Bildarbeit::Stapler stapler;
@@ -678,8 +697,12 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
         ++bekommen;
         qWarning("nachtkamera: Bild %d nach %d ms: %d us (gewollt %d), Gain %.2f", bekommen,
                  uhr.elapsed(), f.exposure(), p.zeit, f.gain());
-        if (bekommen == 1 && e.originale)
-            a.roh = f;
+        if (bekommen == 1) {
+            a.info.belichtungUs = f.exposure();
+            a.info.iso = int(f.gain() * 100.0f + 0.5f);
+            if (e.originale)
+                a.roh = f;
+        }
         if (hdr) {
             a.reihe.push_back(f);
         } else if (p.entwickeln) {
@@ -717,6 +740,9 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
     }
     if (hdr)
         a.bilder = int(a.reihe.size());
+    const bool festeZeit = e.zeitManuell > 0
+        && (e.modus == Kamera::Auto || e.modus == Kamera::Tag || e.modus == Kamera::Nacht);
+    a.info.beschreibung = beschreibung(e.modus, a.ev, festeZeit ? e.zeitManuell : 0, a);
     const bool ok = bekommen > 0 && !haltGewuenscht()
         && (hdr ? !a.reihe.empty() : (p.entwickeln ? !a.ebenen.leer() : a.bild.valid()));
     ereignisseLeeren("Aufnahme");
@@ -730,7 +756,8 @@ void KameraFaden::aufnehmen(const Einstellungen &e, const QString &name)
 Kamera::Kamera(QDeclarativeItem *parent)
     : QDeclarativeItem(parent), m_faden(0), m_alterFaden(0),
       m_modus(Auto), m_ev(0), m_zeitNenner(60), m_bilderProFoto(5),
-      m_originaleBehalten(false), m_ausDerHand(false), m_zeitManuell(0), m_aktiv(false),
+      m_originaleBehalten(false), m_ausDerHand(false), m_nachtNatuerlich(true), m_zeitManuell(0),
+      m_aktiv(false),
       m_laeuft(false), m_nimmtAuf(false), m_arbeitet(false), m_bildUnterwegs(false),
       m_fokus(0)
 {
@@ -743,6 +770,7 @@ Kamera::Kamera(QDeclarativeItem *parent)
     m_bilderProFoto = s.value(QLatin1String("bilderProFoto"), 5).toInt();
     m_originaleBehalten = s.value(QLatin1String("originaleBehalten"), false).toBool();
     m_ausDerHand = s.value(QLatin1String("ausDerHand"), false).toBool();
+    m_nachtNatuerlich = s.value(QLatin1String("nachtNatuerlich"), true).toBool();
     m_zeitManuell = qMax(0, s.value(QLatin1String("zeitManuell"), 0).toInt());
 
     QDir().mkpath(fotoOrdner());
@@ -827,6 +855,16 @@ void Kamera::setOriginaleBehalten(bool b)
     emit originaleBehaltenChanged();
 }
 
+void Kamera::setNachtNatuerlich(bool b)
+{
+    if (b == m_nachtNatuerlich)
+        return;
+    m_nachtNatuerlich = b;
+    einstellungenWeitergeben();
+    speichernEinstellungen();
+    emit nachtNatuerlichChanged();
+}
+
 void Kamera::setAusDerHand(bool b)
 {
     if (b == m_ausDerHand)
@@ -857,6 +895,7 @@ void Kamera::speichernEinstellungen()
     s.setValue(QLatin1String("bilderProFoto"), m_bilderProFoto);
     s.setValue(QLatin1String("originaleBehalten"), m_originaleBehalten);
     s.setValue(QLatin1String("ausDerHand"), m_ausDerHand);
+    s.setValue(QLatin1String("nachtNatuerlich"), m_nachtNatuerlich);
     s.setValue(QLatin1String("zeitManuell"), m_zeitManuell);
 }
 
@@ -871,6 +910,7 @@ void Kamera::einstellungenWeitergeben()
     e.bilder = m_bilderProFoto;
     e.originale = m_originaleBehalten;
     e.hand = m_ausDerHand;
+    e.natuerlich = m_nachtNatuerlich;
     e.zeitManuell = m_zeitManuell;
     m_faden->einstellen(e);
 }

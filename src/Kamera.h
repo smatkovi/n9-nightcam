@@ -28,6 +28,9 @@ class Kamera : public QDeclarativeItem
     Q_PROPERTY(bool originaleBehalten READ originaleBehalten WRITE setOriginaleBehalten NOTIFY originaleBehaltenChanged)
     // Nacht held by hand: short frames (at most 1/8 s), else up to 1 s each
     Q_PROPERTY(bool ausDerHand READ ausDerHand WRITE setAusDerHand NOTIFY ausDerHandChanged)
+    // dark pictures: natural night look (darker, lights keep their colour)
+    // or the bright neutral one
+    Q_PROPERTY(bool nachtNatuerlich READ nachtNatuerlich WRITE setNachtNatuerlich NOTIFY nachtNatuerlichChanged)
     // fixed exposure time in µs for Tag, Auto and Nacht; 0 = automatic.
     // The gain follows (and EV with it).
     Q_PROPERTY(int zeitManuell READ zeitManuell WRITE setZeitManuell NOTIFY zeitManuellChanged)
@@ -57,6 +60,8 @@ public:
     bool originaleBehalten() const { return m_originaleBehalten; }
     void setOriginaleBehalten(bool b);
     bool ausDerHand() const { return m_ausDerHand; }
+    bool nachtNatuerlich() const { return m_nachtNatuerlich; }
+    void setNachtNatuerlich(bool b);
     int zeitManuell() const { return m_zeitManuell; }
     void setZeitManuell(int us);
     void setAusDerHand(bool b);
@@ -103,6 +108,7 @@ signals:
     void bilderProFotoChanged();
     void originaleBehaltenChanged();
     void ausDerHandChanged();
+    void nachtNatuerlichChanged();
     void zeitManuellChanged();
     void aktivChanged();
     void zustandChanged();
@@ -127,6 +133,7 @@ private:
     int m_bilderProFoto;
     bool m_originaleBehalten;
     bool m_ausDerHand;
+    bool m_nachtNatuerlich;
     int m_zeitManuell;
     bool m_aktiv;
 
